@@ -108,57 +108,6 @@ export interface OrganizePreviewResponse {
     };
 }
 
-export interface BuildRequest {
-    folder_ids: number[];
-    exclude_bvids?: string[];
-}
-
-export interface BuildStatus {
-    task_id: string;
-    status: "pending" | "running" | "completed" | "failed";
-    progress: number;
-    current_step: string;
-    total_videos: number;
-    processed_videos: number;
-    message: string;
-}
-
-export interface FolderStatus {
-    media_id: number;
-    indexed_count: number;
-    media_count?: number;
-    last_sync_at?: string;
-}
-
-export interface SyncRequest {
-    folder_ids?: number[];
-}
-
-export interface SyncResult {
-    folder_id: number;
-    total: number;
-    added: number;
-    removed: number;
-    indexed: number;
-    message: string;
-    last_sync_at: string;
-}
-
-export interface KnowledgeStats {
-    total_chunks: number;
-    total_videos: number;
-    collection_name: string;
-}
-
-export interface ChatResponse {
-    answer: string;
-    sources: Array<{
-        bvid: string;
-        title: string;
-        url: string;
-    }>;
-}
-
 // ==================== 导出相关类型 ====================
 
 export interface ExportRequest {
@@ -255,65 +204,6 @@ export const favoritesApi = {
                 method: "POST",
                 body: JSON.stringify({ folder_id: folderId }),
             }
-        ),
-};
-
-// 知识库相关
-export const knowledgeApi = {
-    // 获取统计信息
-    getStats: () => request<KnowledgeStats>("/knowledge/stats"),
-
-    // 构建知识库
-    build: (data: BuildRequest, sessionId: string) =>
-        request<{ task_id: string; message: string }>(
-            `/knowledge/build?session_id=${sessionId}`,
-            {
-                method: "POST",
-                body: JSON.stringify(data),
-            }
-        ),
-
-    // 获取构建状态
-    getBuildStatus: (taskId: string) =>
-        request<BuildStatus>(`/knowledge/build/status/${taskId}`),
-
-    // 获取收藏夹入库状态
-    getFolderStatus: (sessionId: string) =>
-        request<FolderStatus[]>(`/knowledge/folders/status?session_id=${sessionId}`),
-
-    // 同步收藏夹到向量库
-    syncFolders: (data: SyncRequest, sessionId: string) =>
-        request<SyncResult[]>(
-            `/knowledge/folders/sync?session_id=${sessionId}`,
-            {
-                method: "POST",
-                body: JSON.stringify(data),
-            }
-        ),
-
-    // 清空知识库
-    clear: () =>
-        request<{ message: string }>("/knowledge/clear", { method: "DELETE" }),
-
-    // 删除视频
-    deleteVideo: (bvid: string) =>
-        request<{ message: string }>(`/knowledge/video/${bvid}`, { method: "DELETE" }),
-};
-
-// 对话相关
-export const chatApi = {
-    // 提问
-    ask: (question: string, sessionId?: string, folderIds?: number[]) =>
-        request<ChatResponse>("/chat/ask", {
-            method: "POST",
-            body: JSON.stringify({ question, session_id: sessionId, folder_ids: folderIds }),
-        }),
-
-    // 搜索
-    search: (query: string, k = 5) =>
-        request<{ results: Array<{ bvid: string; title: string; url: string; content_preview: string }> }>(
-            `/chat/search?query=${encodeURIComponent(query)}&k=${k}`,
-            { method: "POST" }
         ),
 };
 
@@ -572,9 +462,8 @@ export const youtubeApi = {
             `/youtube/sources/${sourceId}/videos?session_id=${sessionId}`
         ),
 
-    // 知识库构建
-    build: (sessionId: string, sourceIds: number[], asrBackend = "auto", limitPerSource = 0) =>
-        request<YoutubeBuildStatus>("/youtube/build", {
+    exportMarkdown: (sessionId: string, sourceIds: number[], asrBackend = "auto", limitPerSource = 0) =>
+        request<YoutubeBuildStatus>("/youtube/export", {
             method: "POST",
             body: JSON.stringify({
                 session_id: sessionId,
@@ -584,8 +473,8 @@ export const youtubeApi = {
             }),
         }),
 
-    getBuildStatus: (taskId: string) =>
-        request<YoutubeBuildStatus>(`/youtube/build/${taskId}`),
+    getExportStatus: (taskId: string) =>
+        request<YoutubeBuildStatus>(`/youtube/export/${taskId}`),
 };
 
 // ==================== 小宇宙知识库 ====================
@@ -675,9 +564,8 @@ export const xiaoyuzhouApi = {
             `/xiaoyuzhou/subscriptions/${subId}/episodes?session_id=${sessionId}&limit=${limit}`
         ),
 
-    // 知识库构建
-    build: (sessionId: string, subscriptionIds: number[], asrBackend = "auto", episodeLimit = 10) =>
-        request<XiaoyuzhouBuildStatus>("/xiaoyuzhou/build", {
+    exportMarkdown: (sessionId: string, subscriptionIds: number[], asrBackend = "auto", episodeLimit = 10) =>
+        request<XiaoyuzhouBuildStatus>("/xiaoyuzhou/export", {
             method: "POST",
             body: JSON.stringify({
                 session_id: sessionId,
@@ -687,39 +575,8 @@ export const xiaoyuzhouApi = {
             }),
         }),
 
-    getBuildStatus: (taskId: string) =>
-        request<XiaoyuzhouBuildStatus>(`/xiaoyuzhou/build/${taskId}`),
-};
-
-// ==================== B站 UP主创作者 ====================
-
-export interface BiliCreator {
-    id: number;
-    uid: string;
-    nickname?: string;
-    after_date?: string;
-}
-
-export const biliCreatorApi = {
-    list: (sessionId: string) =>
-        request<BiliCreator[]>(`/knowledge/creators?session_id=${sessionId}`),
-
-    add: (sessionId: string, uid: string, nickname?: string, afterDate?: string) =>
-        request<BiliCreator>("/knowledge/creators?" + new URLSearchParams({ session_id: sessionId }), {
-            method: "POST",
-            body: JSON.stringify({ uid, nickname, after_date: afterDate }),
-        }),
-
-    delete: (sessionId: string, creatorId: number) =>
-        request<{ message: string }>(`/knowledge/creators/${creatorId}?session_id=${sessionId}`, {
-            method: "DELETE",
-        }),
-
-    sync: (sessionId: string) =>
-        request<{ task_id: string; message: string }>(
-            `/knowledge/creators/sync?session_id=${sessionId}`,
-            { method: "POST" }
-        ),
+    getExportStatus: (taskId: string) =>
+        request<XiaoyuzhouBuildStatus>(`/xiaoyuzhou/export/${taskId}`),
 };
 
 // ==================== 抖音创作者 ====================
@@ -756,7 +613,6 @@ export const douyinCreatorApi = {
 // ==================== 内容处理状态 ====================
 
 export type ProcessingStage = "pending" | "asr_done" | "correction_done" | "completed" | "failed";
-export type RetryStage = "asr" | "correction" | "summary" | "index";
 export type Platform = "bilibili" | "youtube" | "xiaoyuzhou" | "douyin";
 
 export interface ProcessingRecord {
@@ -807,14 +663,20 @@ export const processingApi = {
     getContent: (platform: string, contentId: string) =>
         request<ProcessingContent>(`/api/processing/${encodeURIComponent(platform)}/${encodeURIComponent(contentId)}/content`),
 
-    retry: (platform: string, contentId: string, stage: RetryStage, asrBackend?: string) =>
-        request<{ status: string; message: string }>(
-            `/api/processing/${encodeURIComponent(platform)}/${encodeURIComponent(contentId)}/retry`,
-            {
-                method: "POST",
-                body: JSON.stringify({ stage, asr_backend: asrBackend ?? null }),
-            }
-        ),
+};
+
+export interface KnowledgePipelineRun {
+    status: "idle" | "running" | "finished" | "failed";
+    total: number | null;
+    completed: number;
+    failed: number;
+    failures: { path: string; error: string }[];
+    error: string | null;
+}
+
+export const knowledgePipelineApi = {
+    getRun: () => request<KnowledgePipelineRun>("/api/knowledge-pipeline/run", { cache: "no-store" }),
+    start: () => request<KnowledgePipelineRun>("/api/knowledge-pipeline/run", { method: "POST" }),
 };
 
 export interface PrefillConfig {

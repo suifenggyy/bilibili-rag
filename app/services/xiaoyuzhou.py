@@ -636,7 +636,7 @@ class XiaoyuzhouService:
             return None
 
     async def get_episodes_from_rss(
-        self, rss_url: str, limit: int = 0
+        self, rss_url: str, limit: int = 0, *, raise_on_error: bool = False
     ) -> list[dict]:
         """
         从 RSS Feed 获取单集列表（无需登录）
@@ -654,6 +654,8 @@ class XiaoyuzhouService:
             return episodes
         except Exception as e:
             logger.warning(f"[Xiaoyuzhou] 解析 RSS 失败 [{rss_url}]: {e}")
+            if raise_on_error:
+                raise
             return []
 
     def build_rss_url(self, podcast_id: str) -> str:

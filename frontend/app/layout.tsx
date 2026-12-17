@@ -15,8 +15,8 @@ const body = Noto_Sans_SC({
 });
 
 export const metadata: Metadata = {
-  title: "BiliMind - 收藏夹知识库",
-  description: "将你的 B站收藏夹变成可对话的知识库",
+  title: "BiliMind - 收藏工作台",
+  description: "将收藏内容收录为 Markdown，再通过知识流水线整理到 Obsidian。",
   icons: {
     icon: "/favicon.ico",
   },

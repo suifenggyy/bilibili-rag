@@ -122,6 +122,9 @@ class KnowledgePipelineOrchestrator:
         return result
 
     async def process_inbox(self, limit: Optional[int] = None) -> PipelineResult:
+        return await self.process_files(await self.list_pending_paths(limit))
+
+    async def list_pending_paths(self, limit: Optional[int] = None) -> list[Path]:
         """扫描 inbox 目录并处理 pending Markdown 文件。
 
         处理范围由 source mapping 记录决定：
@@ -134,7 +137,7 @@ class KnowledgePipelineOrchestrator:
         inbox = Path(self._inbox_dir)
         if not inbox.exists():
             logger.info(f"[Orchestrator] inbox 目录不存在，跳过: {inbox}")
-            return PipelineResult()
+            return []
 
         all_paths = self._iter_inbox_markdown_files(inbox)
 
@@ -165,7 +168,7 @@ class KnowledgePipelineOrchestrator:
         )
         if limit:
             paths = paths[:limit]
-        return await self.process_files(paths)
+        return paths
 
     async def process_single_file(self, path: Path) -> FileProcessResult:
         """处理单个文件，执行完整流水线。文件处理完成后保留在 inbox 原位，

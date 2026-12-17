@@ -162,7 +162,7 @@ export default function ExportPanel({ sessionId }: Props) {
           导出为 Markdown
         </h2>
         <p className="export-desc">
-          将收藏夹视频转写内容批量导出为本地 Markdown 文件，不影响知识库。
+          将收藏夹视频转写内容批量导出为 Markdown，存入 Obsidian Inbox。
         </p>
       </div>
 

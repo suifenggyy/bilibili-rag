@@ -1,5 +1,136 @@
 @import "tailwindcss";
 
+.collection-shell.app-shell {
+  height: auto;
+  min-height: 100dvh;
+  overflow: visible;
+}
+
+.collection-shell .app-topbar {
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-inline: clamp(16px, 4vw, 36px);
+}
+
+.collection-main {
+  width: min(1120px, 100%);
+  margin-inline: auto;
+  padding: clamp(16px, 4vw, 38px);
+}
+
+.collection-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.collection-nav button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fffaf3;
+  color: var(--ink);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.collection-nav button[aria-pressed="true"] {
+  color: #fff;
+  background: #245c59;
+  border-color: #245c59;
+}
+
+.collection-nav button:focus-visible,
+.collection-shell button:focus-visible {
+  outline: 3px solid #245c59;
+  outline-offset: 3px;
+}
+
+.collection-heading {
+  margin: 24px 0 16px;
+}
+
+.collection-heading h1 {
+  font-size: clamp(26px, 4vw, 36px);
+  font-weight: 700;
+}
+
+.collection-heading p,
+.collection-empty p,
+.pipeline-result > p:not(.pipeline-error) {
+  color: #5e554b;
+}
+
+.collection-heading-action {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.collection-surface {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #fffaf3;
+  overflow: auto;
+}
+
+.collection-empty,
+.pipeline-result {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: clamp(16px, 4vw, 32px);
+}
+
+.collection-empty h2,
+.pipeline-result h2,
+.pipeline-result h3 {
+  font-weight: 700;
+}
+
+.pipeline-counts {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 10px;
+}
+
+.pipeline-counts div {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.pipeline-counts dd {
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.pipeline-result progress {
+  width: 100%;
+  accent-color: #245c59;
+}
+
+.pipeline-failures li {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.pipeline-failures span {
+  display: block;
+}
+
+.pipeline-error {
+  color: #9c2c22;
+  overflow-wrap: anywhere;
+}
+
 :root {
   --ink: #1b1713;
   --ink-soft: #2b241d;

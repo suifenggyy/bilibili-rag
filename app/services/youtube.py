@@ -136,7 +136,9 @@ class YouTubeService:
             logger.warning(f"[YouTube] 提取视频信息失败 [{url}]: {e}")
             return None
 
-    async def extract_playlist_videos(self, url: str, after_date: Optional[str] = None) -> list[dict]:
+    async def extract_playlist_videos(
+        self, url: str, after_date: Optional[str] = None, *, raise_on_error: bool = False
+    ) -> list[dict]:
         """
         提取播放列表 / 频道 / 私人列表中的视频列表（不下载内容）
 
@@ -170,6 +172,8 @@ class YouTubeService:
             return results
         except Exception as e:
             logger.warning(f"[YouTube] 提取列表失败 [{url}]: {e}")
+            if raise_on_error:
+                raise
             return []
 
     async def download_audio(self, url: str, dest_path: str) -> bool:

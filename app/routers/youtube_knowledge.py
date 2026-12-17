@@ -281,6 +281,19 @@ async def build_knowledge(
     db: AsyncSession = Depends(get_db),
 ):
     """启动 YouTube 知识库构建后台任务"""
+    return await _start_build(req, background_tasks, db)
+
+
+@router.post("/export", response_model=BuildStatus)
+async def start_markdown_export(
+    req: BuildRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    return await _start_build(req, background_tasks, db, markdown=True)
+
+
+async def _start_build(req: BuildRequest, background_tasks: BackgroundTasks, db: AsyncSession, *, markdown: bool = False):
     # 验证来源归属
     result = await db.execute(
         select(YoutubeSource).where(
@@ -313,12 +326,14 @@ async def build_knowledge(
         asr_backend=req.asr_backend,
         cookie_file=cookie_file,
         limit_per_source=req.limit_per_source,
+        markdown=markdown,
     )
 
     return BuildStatus(task_id=task_id, **_build_tasks[task_id])
 
 
 @router.get("/build/{task_id}", response_model=BuildStatus)
+@router.get("/export/{task_id}", response_model=BuildStatus)
 async def get_build_status(task_id: str):
     """查询构建任务状态"""
     task = _build_tasks.get(task_id)
@@ -336,6 +351,8 @@ async def _run_build(
     asr_backend: str,
     cookie_file: Optional[str],
     limit_per_source: int,
+    *,
+    markdown: bool = False,
 ):
     """后台知识库构建任务"""
     task = _build_tasks[task_id]
@@ -351,11 +368,12 @@ async def _run_build(
             task["logs"] = task["logs"][-200:]
 
     try:
-        _log(f"开始构建 YouTube 知识库，ASR 后端: {asr_backend}")
+        action = "导出 YouTube Markdown" if markdown else "构建 YouTube 知识库"
+        _log(f"开始{action}，ASR 后端: {asr_backend}")
         yt_service = YouTubeService(cookie_file=cookie_file)
         asr = create_asr_service(asr_backend)
         fetcher = YouTubeContentFetcher(asr_service=asr, youtube_service=yt_service)
-        rag = get_rag_service()
+        source_failures = 0
 
         # 收集所有视频
         _log("收集视频列表...")
@@ -368,13 +386,19 @@ async def _run_build(
                     info = await yt_service.extract_video_info(source_url)
                     if info:
                         all_videos.append(info)
+                    elif markdown:
+                        source_failures += 1
+                        _log(f"无法读取视频：{source_url}")
                 else:
                     after_date = source.get("after_date")
-                    videos = await yt_service.extract_playlist_videos(source_url, after_date=after_date)
+                    videos = await yt_service.extract_playlist_videos(
+                        source_url, after_date=after_date, raise_on_error=markdown
+                    )
                     if limit_per_source > 0:
                         videos = videos[:limit_per_source]
                     all_videos.extend(videos)
             except Exception as e:
+                source_failures += 1
                 logger.warning(f"[YouTube] 来源 {source_url} 提取失败: {e}")
                 _log(f"⚠️ 来源 {source_url[:50]} 提取失败: {str(e)[:60]}")
 
@@ -383,8 +407,24 @@ async def _run_build(
         task["current_step"] = f"共 {total} 个视频，开始处理"
         _log(f"共找到 {total} 个视频，开始处理...")
 
-        done_count = 0
         concurrency = getattr(settings, "asr_concurrency", 2)
+        if markdown:
+            from app.services.content_storage import ContentStorageManager
+            from scripts.export_youtube_to_md import export_videos
+
+            storage = ContentStorageManager()
+            task["current_step"] = "写入 Obsidian Inbox"
+            done, failed = await export_videos(fetcher, all_videos, storage.get_export_dir("youtube"), concurrency)
+            task.update(
+                status="failed" if failed or source_failures else "completed",
+                processed_videos=done + failed,
+                progress=100,
+                message=f"已收录 {done} 个视频，失败 {failed} 个，获取失败来源 {source_failures} 个",
+            )
+            return
+
+        rag = get_rag_service()
+        done_count = 0
         sem = asyncio.Semaphore(concurrency)
 
         async def _process_video(i: int, video_info: dict) -> None:

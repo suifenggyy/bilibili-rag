@@ -175,26 +175,26 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
         setProgress(null);
         setMessage(null);
         try {
-            const res = await youtubeApi.build(sessionId, Array.from(selected));
-            const poll = async () => {
-                const status = await youtubeApi.getBuildStatus(res.task_id);
+            const res = await youtubeApi.exportMarkdown(sessionId, Array.from(selected));
+            for (;;) {
+                const status = await youtubeApi.getExportStatus(res.task_id);
                 setProgress(status);
                 if (status.status === "running" || status.status === "pending") {
-                    setTimeout(poll, 1500);
+                    await new Promise((resolve) => setTimeout(resolve, 1500));
                 } else {
-                    setBuilding(false);
                     if (status.status === "completed") {
-                        setMessage(status.message || "构建完成");
+                        setMessage(status.message || "收录完成");
                         await loadData();
                     } else {
-                        setMessage(`构建失败: ${status.message}`);
+                        setMessage(`收录未全部成功：${status.message}`);
                     }
+                    break;
                 }
-            };
-            poll();
+            }
         } catch (err: unknown) {
+            setMessage(`无法完成收录操作：${err instanceof Error ? err.message : "未知错误"}`);
+        } finally {
             setBuilding(false);
-            setMessage(`启动失败: ${(err as Error).message}`);
         }
     };
 
@@ -443,7 +443,7 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
                     {building
                         ? progress?.current_step || "处理中..."
                         : selected.size > 0
-                        ? `入库 (${selected.size} 个来源)`
+                        ? `收录为 Markdown (${selected.size} 个来源)`
                         : "选择来源"}
                 </button>
                 <p className="text-xs text-[var(--muted)] text-center mt-2">

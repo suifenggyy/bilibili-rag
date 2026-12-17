@@ -1,11 +1,10 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect } from "react";
 import {
   ProcessingRecord,
   ProcessingContent,
   ProcessingStage,
-  RetryStage,
   processingApi,
 } from "@/lib/api";
 
@@ -24,13 +23,6 @@ const STAGE_LABELS: Record<string, { label: string; color: string }> = {
   correction_done: { label: "已纠错", color: "#8b5cf6" },
   completed: { label: "已完成", color: "#10b981" },
   failed: { label: "失败", color: "#ef4444" },
-};
-
-const RETRY_STAGE_LABELS: Record<RetryStage, string> = {
-  asr: "重新转写",
-  correction: "重新纠错",
-  summary: "重新摘要",
-  index: "重建索引",
 };
 
 // ==================== 子组件 ====================
@@ -74,7 +66,6 @@ function StageProgress({ record }: { record: ProcessingRecord }) {
     { key: "asr", label: "转写" },
     { key: "correction", label: "纠错" },
     { key: "summary", label: "摘要" },
-    { key: "index", label: "入库" },
   ];
 
   const stageReached = (stageKey: string): boolean => {
@@ -102,7 +93,6 @@ function StageProgress({ record }: { record: ProcessingRecord }) {
     const map: Record<string, string> = {
       asr: "asr_done",
       correction: "correction_done",
-      index: "completed",
     };
     return map[stageKey] === record.stage;
   };
@@ -154,86 +144,6 @@ function StageProgress({ record }: { record: ProcessingRecord }) {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-function RetryMenu({
-  record,
-  onRetry,
-  retrying,
-}: {
-  record: ProcessingRecord;
-  onRetry: (stage: RetryStage) => void;
-  retrying: boolean;
-}) {
-  const [open, setOpen] = useState(false);
-
-  const availableStages: RetryStage[] = ["asr"];
-  if (record.has_asr_raw) availableStages.push("correction");
-  if (record.has_corrected) availableStages.push("summary");
-  if (record.has_corrected && record.platform !== "douyin") availableStages.push("index");
-
-  return (
-    <div style={{ position: "relative", display: "inline-block" }}>
-      <button
-        onClick={() => setOpen((v) => !v)}
-        disabled={retrying}
-        style={{
-          padding: "3px 10px",
-          borderRadius: 6,
-          fontSize: 12,
-          fontWeight: 500,
-          background: retrying ? "#f3f4f6" : "#eff6ff",
-          color: retrying ? "#9ca3af" : "#3b82f6",
-          border: "1px solid #bfdbfe",
-          cursor: retrying ? "not-allowed" : "pointer",
-          whiteSpace: "nowrap",
-        }}
-      >
-        {retrying ? "重试中…" : "重试 ▾"}
-      </button>
-      {open && !retrying && (
-        <div
-          style={{
-            position: "absolute",
-            right: 0,
-            top: "calc(100% + 4px)",
-            background: "#fff",
-            border: "1px solid #e5e7eb",
-            borderRadius: 8,
-            boxShadow: "0 4px 12px rgba(0,0,0,0.1)",
-            zIndex: 100,
-            minWidth: 120,
-            overflow: "hidden",
-          }}
-        >
-          {availableStages.map((s) => (
-            <button
-              key={s}
-              onClick={() => {
-                setOpen(false);
-                onRetry(s);
-              }}
-              style={{
-                display: "block",
-                width: "100%",
-                padding: "7px 14px",
-                textAlign: "left",
-                fontSize: 12,
-                background: "none",
-                border: "none",
-                cursor: "pointer",
-                color: "#374151",
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.background = "#f9fafb")}
-              onMouseLeave={(e) => (e.currentTarget.style.background = "none")}
-            >
-              {RETRY_STAGE_LABELS[s]}
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
@@ -400,56 +310,38 @@ export default function ProcessingStatusPanel() {
   const [filterStage, setFilterStage] = useState<string>("");
   const [filterQ, setFilterQ] = useState<string>("");
   const [inputQ, setInputQ] = useState<string>("");
-
-  // Retry state per content_id
-  const [retrying, setRetrying] = useState<Record<string, boolean>>({});
-  const [retryMsg, setRetryMsg] = useState<Record<string, string>>({});
+  const [refresh, setRefresh] = useState(0);
 
   // Content modal
   const [viewRecord, setViewRecord] = useState<ProcessingRecord | null>(null);
 
-  const load = useCallback(async () => {
+  const markLoading = () => {
     setLoading(true);
     setError(null);
-    try {
-      const resp = await processingApi.list({
+  };
+
+  useEffect(() => {
+    let active = true;
+    void processingApi.list({
         platform: filterPlatform || undefined,
         stage: filterStage || undefined,
         q: filterQ || undefined,
         limit: 200,
-      });
-      setRecords(resp.records);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "加载失败");
-    } finally {
-      setLoading(false);
-    }
-  }, [filterPlatform, filterStage, filterQ]);
+    }).then((resp) => {
+      if (active) setRecords(resp.records);
+    }).catch((e: unknown) => {
+      if (active) setError(e instanceof Error ? e.message : "加载失败");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [filterPlatform, filterStage, filterQ, refresh]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const handleRetry = async (record: ProcessingRecord, stage: RetryStage) => {
-    const key = `${record.platform}:${record.content_id}`;
-    setRetrying((prev) => ({ ...prev, [key]: true }));
-    setRetryMsg((prev) => ({ ...prev, [key]: "" }));
-    try {
-      const res = await processingApi.retry(record.platform, record.content_id, stage);
-      setRetryMsg((prev) => ({ ...prev, [key]: res.message }));
-      // Reload after short delay to reflect stage reset
-      setTimeout(load, 1500);
-    } catch (e: unknown) {
-      setRetryMsg((prev) => ({
-        ...prev,
-        [key]: e instanceof Error ? e.message : "重试失败",
-      }));
-    } finally {
-      setRetrying((prev) => ({ ...prev, [key]: false }));
-    }
+  const handleSearch = () => {
+    if (filterQ === inputQ) return;
+    markLoading();
+    setFilterQ(inputQ);
   };
-
-  const handleSearch = () => setFilterQ(inputQ);
 
   const formatDate = (iso: string | null) => {
     if (!iso) return "—";
@@ -516,7 +408,7 @@ export default function ProcessingStatusPanel() {
         {/* Platform filter */}
         <select
           value={filterPlatform}
-          onChange={(e) => setFilterPlatform(e.target.value)}
+          onChange={(e) => { markLoading(); setFilterPlatform(e.target.value); }}
           style={{
             padding: "5px 10px",
             borderRadius: 6,
@@ -536,7 +428,7 @@ export default function ProcessingStatusPanel() {
         {/* Stage filter */}
         <select
           value={filterStage}
-          onChange={(e) => setFilterStage(e.target.value)}
+          onChange={(e) => { markLoading(); setFilterStage(e.target.value); }}
           style={{
             padding: "5px 10px",
             borderRadius: 6,
@@ -555,7 +447,7 @@ export default function ProcessingStatusPanel() {
 
         {/* Refresh */}
         <button
-          onClick={load}
+          onClick={() => { markLoading(); setRefresh((value) => value + 1); }}
           disabled={loading}
           style={{
             padding: "5px 12px",
@@ -603,7 +495,7 @@ export default function ProcessingStatusPanel() {
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
             <thead>
               <tr style={{ background: "#f9fafb", borderBottom: "1px solid #f3f4f6" }}>
-                {["标题", "来源", "阶段进度", "状态", "更新时间", "操作"].map((h) => (
+                {["标题", "来源", "阶段进度", "状态", "更新时间"].map((h) => (
                   <th
                     key={h}
                     style={{
@@ -627,8 +519,6 @@ export default function ProcessingStatusPanel() {
             <tbody>
               {records.map((rec) => {
                 const key = `${rec.platform}:${rec.content_id}`;
-                const isRetrying = retrying[key];
-                const msg = retryMsg[key];
                 return (
                   <tr
                     key={key}
@@ -712,9 +602,6 @@ export default function ProcessingStatusPanel() {
                             {rec.error_message.slice(0, 60)}
                           </span>
                         )}
-                        {msg && (
-                          <span style={{ fontSize: 11, color: "#10b981" }}>{msg}</span>
-                        )}
                       </div>
                     </td>
 
@@ -723,14 +610,6 @@ export default function ProcessingStatusPanel() {
                       {formatDate(rec.updated_at)}
                     </td>
 
-                    {/* Actions */}
-                    <td style={{ padding: "10px 12px" }}>
-                      <RetryMenu
-                        record={rec}
-                        onRetry={(stage) => handleRetry(rec, stage)}
-                        retrying={isRetrying ?? false}
-                      />
-                    </td>
                   </tr>
                 );
               })}

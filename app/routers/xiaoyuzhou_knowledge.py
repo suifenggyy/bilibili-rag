@@ -377,6 +377,19 @@ async def build_knowledge(
     db: AsyncSession = Depends(get_db),
 ):
     """启动小宇宙知识库构建后台任务"""
+    return await _start_build(req, background_tasks, db)
+
+
+@router.post("/export", response_model=BuildStatus)
+async def start_markdown_export(
+    req: BuildRequest,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+):
+    return await _start_build(req, background_tasks, db, markdown=True)
+
+
+async def _start_build(req: BuildRequest, background_tasks: BackgroundTasks, db: AsyncSession, *, markdown: bool = False):
     result = await db.execute(
         select(PodcastSubscription).where(
             PodcastSubscription.session_id == req.session_id,
@@ -404,12 +417,14 @@ async def build_knowledge(
         subs=[_sub_to_dict(s) for s in subs],
         asr_backend=req.asr_backend,
         episode_limit=req.episode_limit,
+        markdown=markdown,
     )
 
     return BuildStatus(task_id=task_id, **_build_tasks[task_id])
 
 
 @router.get("/build/{task_id}", response_model=BuildStatus)
+@router.get("/export/{task_id}", response_model=BuildStatus)
 async def get_build_status(task_id: str):
     """查询构建任务状态"""
     task = _build_tasks.get(task_id)
@@ -426,6 +441,8 @@ async def _run_build(
     subs: list[dict],
     asr_backend: str,
     episode_limit: int,
+    *,
+    markdown: bool = False,
 ):
     task = _build_tasks[task_id]
     task["status"] = "running"
@@ -440,11 +457,12 @@ async def _run_build(
             task["logs"] = task["logs"][-200:]
 
     try:
-        _log(f"开始构建小宇宙知识库，ASR 后端: {asr_backend}")
+        action = "导出小宇宙 Markdown" if markdown else "构建小宇宙知识库"
+        _log(f"开始{action}，ASR 后端: {asr_backend}")
         asr = create_asr_service(asr_backend)
         fetcher = XiaoyuzhouContentFetcher(asr_service=asr)
-        rag = get_rag_service()
         xyz = XiaoyuzhouService()
+        source_failures = 0
 
         # 收集所有集数
         _log("收集播客集数列表...")
@@ -452,11 +470,14 @@ async def _run_build(
         for sub in subs:
             rss_url = sub.get("rss_url") or xyz.build_rss_url(sub["podcast_id"])
             try:
-                episodes = await xyz.get_episodes_from_rss(rss_url, limit=episode_limit)
+                episodes = await xyz.get_episodes_from_rss(
+                    rss_url, limit=episode_limit, raise_on_error=markdown
+                )
                 for ep in episodes:
                     all_episodes.append((ep, sub["title"]))
                 _log(f"「{sub['title']}」: 获取到 {len(episodes)} 集")
             except Exception as e:
+                source_failures += 1
                 logger.warning(f"[Xiaoyuzhou] 获取集数失败 [{sub['podcast_id']}]: {e}")
                 _log(f"⚠️ 获取「{sub['title']}」集数失败: {str(e)[:60]}")
 
@@ -465,8 +486,24 @@ async def _run_build(
         task["current_step"] = f"共 {total} 集，开始处理"
         _log(f"共 {total} 集，开始处理...")
 
-        done_count = 0
         concurrency = getattr(settings, "asr_concurrency", 2)
+        if markdown:
+            from app.services.content_storage import ContentStorageManager
+            from scripts.export_xiaoyuzhou_to_md import export_episodes
+
+            storage = ContentStorageManager()
+            task["current_step"] = "写入 Obsidian Inbox"
+            done, failed = await export_episodes(fetcher, all_episodes, storage.get_export_dir("xiaoyuzhou"), concurrency)
+            task.update(
+                status="failed" if failed or source_failures else "completed",
+                processed_episodes=done + failed,
+                progress=100,
+                message=f"已收录 {done} 集，失败 {failed} 集，获取失败订阅 {source_failures} 个",
+            )
+            return
+
+        rag = get_rag_service()
+        done_count = 0
         sem = asyncio.Semaphore(concurrency)
 
         async def _process_episode(i: int, ep: dict, podcast_title: str) -> None:

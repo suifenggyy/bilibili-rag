@@ -12,7 +12,7 @@ flowchart TD
     B["历史 collection Markdown 导入 Inbox"]
     A --> C{"处理入口"}
     B --> C
-    C -->|"批处理，可用 --limit"| D["递归扫描 Markdown；排除 done 和 failed；按映射路径和日期分界过滤"]
+    C -->|"网页运行待处理 / CLI 批处理"| D["递归扫描 Markdown；排除 done 和 failed；按映射路径和日期分界过滤"]
     C -->|"--file"| E["直接处理指定文件"]
     C -->|"--watch"| W["仅监听 Inbox 根目录新建的 Markdown"]
     D --> F["解析 frontmatter 和正文"]
@@ -38,7 +38,7 @@ flowchart TD
 
 | 阶段 | 当前实现 |
 |---|---|
-| 入口与待处理选择 | [`run_knowledge_pipeline.py`](../scripts/run_knowledge_pipeline.py#L31) 默认调用 `process_inbox()`；`--file` 和 `--watch` 直接进入单文件处理，不经过批量过滤。批处理从 `source-topic-map.json` 取已记录路径和其中最新的路径日期，用后者跳过更早日期的文件。历史导入脚本只负责把旧文件写入 Inbox。见[导入实现](../app/services/knowledge_pipeline/legacy_import.py#L89)及[批量选择](../app/services/knowledge_pipeline/orchestrator.py#L124)。 |
+| 入口与待处理选择 | 本机网页通过 [`/api/knowledge-pipeline/run`](../app/routers/knowledge_pipeline.py) 启动一次后台批处理并查询结果；不接收浏览器传入的路径。CLI 的 [`run_knowledge_pipeline.py`](../scripts/run_knowledge_pipeline.py#L31) 默认调用 `process_inbox()`；`--file` 和 `--watch` 直接进入单文件处理，不经过批量过滤。CLI 和网页共用待处理选择：从 `source-topic-map.json` 取已记录路径和其中最新的路径日期，用后者跳过更早日期的文件。[历史导入](../app/services/knowledge_pipeline/legacy_import.py#L89)只负责把旧文件写入 Inbox。 |
 | 解析和质量门槛 | [`parser.py`](../app/services/knowledge_pipeline/parser.py#L45) 要求非空的 `title`、`date`、`source`，并读取可选的 `summary`、`key_points` 和正文。正文含「正文提取失败」等固定标记即退出；正文不足 80 个字符且摘要、要点都为空时，蒸馏器返回 `weak_signal`。这两类结果在 CLI 的批量统计中均计为失败。 |
 | 蒸馏与归位 | [`KnowledgeDistiller`](../app/services/knowledge_pipeline/knowledge_distiller.py#L25) 生成结构化知识；[`TopicPathResolver`](../app/services/knowledge_pipeline/topic_path_resolver.py#L58) 校验路径、过滤重复次路径、按需匹配已有节点；[`TopicGraph`](../app/services/knowledge_pipeline/topic_graph.py#L319) 决定执行或延后变更。只有 `create_leaf` / `add_alias` 有资格自动执行：置信度至少 `0.85`、影响现有节点不超过 5 个、替换 canonical 路径不超过 1 条，还要满足路径冲突检查。 |
 | 写知识笔记 | [`KnowledgeNoteStore`](../app/services/knowledge_pipeline/knowledge_note_store.py#L35) 写入 `knowledge/<主主题路径>/<日期>-<标题>.md`。若已有映射且原主节点仍有效，优先保留原主路径；次主题和祖先记录在映射中，不为同一笔记多写副本。笔记保留指向来源 Markdown 的链接。 |

@@ -5,10 +5,9 @@
 不依赖 RAG 或向量数据库，独立运行。
 
 【前提条件】
-需要本地运行 Evil0ctal/Douyin_TikTok_Download_API 服务：
-    git clone https://github.com/Evil0ctal/Douyin_TikTok_Download_API
-    cd Douyin_TikTok_Download_API && pip install -r requirements.txt
-    python main.py                   # 默认监听 http://localhost:2333
+在本项目根目录初始化抖音子模块并安装项目依赖（Python 3.12+）：
+    git submodule update --init
+    uv pip install -r requirements.txt
 
 【获取抖音 Cookie】
 抖音不提供扫码 API，需手动从浏览器复制 Cookie：
@@ -40,8 +39,6 @@
     # 使用 Ollama 本地 ASR
     python scripts/export_douyin_to_md.py --asr-backend ollama
 
-    # 指定 Evil0ctal 服务地址
-    python scripts/export_douyin_to_md.py --evil0ctal-url http://localhost:2333
 """
 
 import argparse
@@ -450,7 +447,7 @@ async def main():
     parser.add_argument(
         "--evil0ctal-url",
         default="",
-        help="（已废弃，忽略）原 Evil0ctal API 服务地址，现已使用子模块直接调用",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--output-dir",

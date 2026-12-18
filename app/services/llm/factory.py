@@ -40,24 +40,25 @@ from app.services.llm.types import LLMRoleConfig
 from app.services.llm.openai_compatible import OpenAICompatibleLLMService
 
 # Singleton cache keyed by role name
-_instances: dict[str, OpenAICompatibleLLMService] = {}
+_instances: dict[str, tuple[LLMRoleConfig, OpenAICompatibleLLMService]] = {}
 
 
 def get_llm_service(role: str) -> OpenAICompatibleLLMService:
     """Get or create an LLMService for the given role.
 
-    Instances are cached per role — calling twice with the same role
-    returns the same object.
+    Reuse the most recent client for a role only when its configuration matches.
     """
-    if role not in _instances:
-        config = settings.get_llm_config(role)
-        _instances[role] = _create_service(config)
+    config = settings.get_llm_config(role)
+    cached = _instances.get(role)
+    if cached is None or cached[0] != config:
+        cached = (config, _create_service(config))
+        _instances[role] = cached
         logger.info(
             f"LLM service created for role '{role}': "
             f"provider={config.provider}, model={config.model}, "
             f"base_url={config.base_url}"
         )
-    return _instances[role]
+    return cached[1]
 
 
 def get_langchain_chat(role: str):

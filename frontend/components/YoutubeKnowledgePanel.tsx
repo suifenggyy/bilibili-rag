@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { YoutubeSource, YoutubeBuildStatus, youtubeApi } from "@/lib/api";
+import CollectionPicker from "@/components/CollectionPicker";
+import { YoutubeSource, YoutubeBuildStatus, settingsApi, youtubeApi } from "@/lib/api";
 
 interface Props {
     sessionId: string;
@@ -15,11 +16,13 @@ const SOURCE_TYPE_LABELS: Record<string, string> = {
     watch_later: "稍后观看",
 };
 
-export default function YoutubeKnowledgePanel({ sessionId }: Props) {
+export default function YoutubeKnowledgePanel({ sessionId, active }: Props & { active: boolean }) {
     const [sources, setSources] = useState<YoutubeSource[]>([]);
     const [selected, setSelected] = useState<Set<number>>(new Set());
     const [loading, setLoading] = useState(true);
     const [building, setBuilding] = useState(false);
+    const [pickerBusy, setPickerBusy] = useState(false);
+    const [pickerRevision, setPickerRevision] = useState(0);
     const [progress, setProgress] = useState<YoutubeBuildStatus | null>(null);
     const [message, setMessage] = useState<string | null>(null);
     const [sourceNameFilter, setSourceNameFilter] = useState("");
@@ -27,11 +30,16 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
 
     // 添加来源表单
     const [addUrl, setAddUrl] = useState("");
-    const [addAfterDate, setAddAfterDate] = useState("");
+    const [afterDateOverride, setAfterDateOverride] = useState<string | null>(null);
+    const [defaultAfterDate, setDefaultAfterDate] = useState("");
+    const [afterDateLoadError, setAfterDateLoadError] = useState(false);
+    const addAfterDate = afterDateOverride ?? defaultAfterDate;
     const [adding, setAdding] = useState(false);
 
     // Cookie 表单
-    const [cookieText, setCookieText] = useState("");
+    const [cookieText, setCookieText] = useState<string | null>(null);
+    const [storedCookie, setStoredCookie] = useState("");
+    const [cookieVisible, setCookieVisible] = useState(false);
     const [showCookieForm, setShowCookieForm] = useState(false);
     const [hasCookie, setHasCookie] = useState(false);
     const [cookieMsg, setCookieMsg] = useState<string | null>(null);
@@ -58,6 +66,37 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [sessionId]);
 
+    useEffect(() => {
+        if (!active) return;
+        let current = true;
+        void settingsApi.getEnv().then(({ items }) => {
+            if (current) {
+                setDefaultAfterDate(items.find(({ key }) => key === "YOUTUBE_AFTER_DATE")?.value ?? "");
+                setAfterDateLoadError(false);
+            }
+        }).catch(() => {
+            if (current) {
+                setDefaultAfterDate("");
+                setAfterDateLoadError(true);
+            }
+        });
+        return () => { current = false; };
+    }, [active]);
+
+    useEffect(() => {
+        if (!active || !showCookieForm || !hasCookie) return;
+        let current = true;
+        void settingsApi.revealYoutubeCookie(sessionId).then(({ value }) => {
+            if (current) setStoredCookie(value ?? "");
+        }).catch(() => {
+            if (current) {
+                setStoredCookie("");
+                setCookieMsg("无法读取已有 Cookie，可粘贴新的 Cookie。");
+            }
+        });
+        return () => { current = false; };
+    }, [active, hasCookie, sessionId, showCookieForm]);
+
     // 日志自动滚动到底部
     useEffect(() => {
         if (logRef.current) {
@@ -73,7 +112,7 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
         try {
             await youtubeApi.addSource(sessionId, url, "auto", addAfterDate || undefined);
             setAddUrl("");
-            setAddAfterDate("");
+            setAfterDateOverride(null);
             await loadData();
             setMessage("来源添加成功");
         } catch (err: unknown) {
@@ -95,12 +134,15 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
     };
 
     const handleSaveCookie = async () => {
-        if (!cookieText.trim()) return;
+        if (!cookieText?.trim()) return;
         try {
             await youtubeApi.saveCookie(sessionId, cookieText.trim());
             setHasCookie(true);
+            setPickerRevision((value) => value + 1);
             setShowCookieForm(false);
-            setCookieText("");
+            setCookieText(null);
+            setStoredCookie("");
+            setCookieVisible(false);
             setCookieMsg("Cookie 已保存，现可访问点赞/稍后观看列表");
         } catch (err: unknown) {
             setCookieMsg(`保存失败: ${(err as Error).message}`);
@@ -111,6 +153,10 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
         try {
             await youtubeApi.deleteCookie(sessionId);
             setHasCookie(false);
+            setPickerRevision((value) => value + 1);
+            setCookieText(null);
+            setStoredCookie("");
+            setCookieVisible(false);
             setCookieMsg(null);
         } catch { /* ignore */ }
     };
@@ -176,6 +222,7 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
         setMessage(null);
         try {
             const res = await youtubeApi.exportMarkdown(sessionId, Array.from(selected));
+            setPickerRevision((value) => value + 1);
             for (;;) {
                 const status = await youtubeApi.getExportStatus(res.task_id);
                 setProgress(status);
@@ -249,7 +296,13 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
                                 </button>
                             )}
                             <button
-                                onClick={() => setShowCookieForm(!showCookieForm)}
+                                onClick={() => {
+                                    setCookieVisible(false);
+                                    setCookieText(null);
+                                    setStoredCookie("");
+                                    setCookieMsg(null);
+                                    setShowCookieForm(!showCookieForm);
+                                }}
                                 className="btn btn-ghost text-xs"
                             >
                                 {hasCookie ? "更新" : "配置"}
@@ -258,17 +311,26 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
                     </div>
                     {showCookieForm && (
                         <div className="mt-2">
-                            <textarea
-                                className="w-full text-xs font-mono border border-[var(--border)] rounded p-2 bg-[var(--surface)] resize-y"
-                                rows={4}
-                                placeholder="粘贴 Netscape 格式的 YouTube Cookie（从浏览器扩展导出，如 Get cookies.txt）"
-                                value={cookieText}
-                                onChange={(e) => setCookieText(e.target.value)}
-                            />
+                            {hasCookie && (!cookieVisible || !active) ? (
+                                <input aria-label="YouTube Cookie" type="password" readOnly autoComplete="off"
+                                    className="w-full text-xs font-mono border border-[var(--border)] rounded p-2 bg-[var(--surface)]"
+                                    value={cookieText ?? storedCookie}
+                                    placeholder="已配置 Cookie" />
+                            ) : (
+                                <textarea aria-label="YouTube Cookie"
+                                    className="w-full text-xs font-mono border border-[var(--border)] rounded p-2 bg-[var(--surface)] resize-y"
+                                    rows={4}
+                                    placeholder="粘贴 Netscape 格式的 YouTube Cookie（从浏览器扩展导出，如 Get cookies.txt）"
+                                    value={cookieText ?? storedCookie}
+                                    onChange={(e) => setCookieText(e.target.value)}
+                                />
+                            )}
+                            {hasCookie && <button type="button" className="btn btn-ghost text-xs"
+                                onClick={() => setCookieVisible(!cookieVisible)}>{cookieVisible ? "隐藏 Cookie" : "显示 Cookie"}</button>}
                             <button
                                 onClick={handleSaveCookie}
                                 className="btn btn-primary text-xs mt-2 w-full"
-                                disabled={!cookieText.trim()}
+                                disabled={!cookieText?.trim()}
                             >
                                 保存 Cookie
                             </button>
@@ -321,8 +383,9 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
                         className="w-full text-xs border border-[var(--border)] rounded px-3 py-1 bg-[var(--surface)]"
                         title="仅获取此日期之后上传的视频（留空=全部）"
                         value={addAfterDate}
-                        onChange={(e) => setAddAfterDate(e.target.value)}
+                        onChange={(e) => setAfterDateOverride(e.target.value)}
                     />
+                    {afterDateLoadError && <p role="alert" className="text-xs text-[var(--muted)]">无法读取默认起始日期，可手动选择。</p>}
                     {addAfterDate && (
                         <div className="text-xs text-[var(--muted)] mt-0.5">仅获取 {addAfterDate} 之后的内容</div>
                     )}
@@ -396,6 +459,10 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
             </div>
 
             <div className="panel-footer">
+                <CollectionPicker platform="youtube" revision={pickerRevision} scope={{ session_id: sessionId, source_ids: Array.from(selected) }}
+                    disabled={!selected.size || building || !!filterError} onBusyChange={setPickerBusy}
+                    start={async (ids) => (await youtubeApi.exportMarkdown(sessionId, Array.from(selected), "auto", 0, ids)).task_id} />
+
                 {/* 进度条 */}
                 {progress && building && (
                     <div className="mb-4">
@@ -437,13 +504,13 @@ export default function YoutubeKnowledgePanel({ sessionId }: Props) {
 
                 <button
                     onClick={handleBuild}
-                    disabled={selected.size === 0 || building || !!filterError}
+                    disabled={pickerBusy || selected.size === 0 || building || !!filterError}
                     className="btn btn-primary w-full"
                 >
                     {building
                         ? progress?.current_step || "处理中..."
                         : selected.size > 0
-                        ? `收录为 Markdown (${selected.size} 个来源)`
+                        ? `批量收录为 Markdown (${selected.size} 个来源)`
                         : "选择来源"}
                 </button>
                 <p className="text-xs text-[var(--muted)] text-center mt-2">

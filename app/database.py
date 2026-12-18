@@ -46,7 +46,6 @@ def _migrate_content_processing_records(sync_conn):
         sync_conn.execute(
             sa.text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}")
         )
-        sync_conn.commit()
 
 
 async def init_db():

@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
+import dashscope
+
 from app.services.asr import ASRService
 
 
@@ -12,6 +14,36 @@ class ASRModelFallbackTests(unittest.TestCase):
     def setUp(self):
         with patch("app.services.asr.ASRTempFileManager"):
             self.service = ASRService(api_key="test-key")
+
+    def test_batch_poll_uses_original_sdk_settings_after_another_job_submits(self):
+        self.service.base_url = "https://first.example/v1"
+        with patch("app.services.asr.ASRTempFileManager"):
+            other = ASRService(api_key="other-key", base_url="https://other.example/v1")
+        observed = []
+        pending = SimpleNamespace(status_code=200, output={"task_id": "first", "task_status": "RUNNING"})
+        failed = SimpleNamespace(status_code=200, output={"task_id": "other", "task_status": "FAILED"})
+
+        def submit(**kwargs):
+            observed.append((dashscope.api_key, dashscope.base_http_api_url))
+            return pending if len(observed) == 1 else failed
+
+        def poll(**kwargs):
+            observed.append((dashscope.api_key, dashscope.base_http_api_url))
+            return failed
+
+        with (
+            patch("app.services.asr.Transcription.async_call", side_effect=submit),
+            patch("app.services.asr.Transcription.fetch", side_effect=poll),
+            patch("app.services.asr.time.sleep", side_effect=lambda _: other._transcribe_sync("https://example.com/other.wav")),
+        ):
+            self.service.models = other.models = ["paraformer-v2"]
+            self.service._transcribe_sync("https://example.com/first.wav")
+
+        self.assertEqual(observed, [
+            ("test-key", "https://first.example/v1"),
+            ("other-key", "https://other.example/v1"),
+            ("test-key", "https://first.example/v1"),
+        ])
 
     def test_recognition_fallback_prepares_matching_sample_rates(self):
         self.service.local_models = [

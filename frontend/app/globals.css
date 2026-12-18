@@ -1,5 +1,173 @@
 @import "tailwindcss";
 
+.workspace-settings {
+  padding: clamp(16px, 4vw, 28px);
+}
+
+.workspace-settings details {
+  margin-block: 12px;
+  border-top: 1px solid var(--border);
+  padding-block: 10px;
+}
+
+.workspace-settings summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.workspace-settings input,
+.workspace-settings select,
+.workspace-settings textarea {
+  min-width: 0;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: white;
+  color: var(--ink);
+}
+
+.settings-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding-block: 10px;
+  overflow-wrap: anywhere;
+}
+
+.settings-field small {
+  display: block;
+}
+
+.settings-description {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.clamped-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  max-width: 100%;
+}
+
+button.clamped-title {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  min-width: 7rem;
+}
+
+.clamped-title:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+.clamped-title-tip {
+  position: fixed;
+  z-index: 20;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(400px, calc(100vw - 16px));
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #26201b;
+  color: #fff;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.processing-record-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 9rem;
+}
+
+.processing-record-actions .processing-delete {
+  color: #a51d24;
+}
+
+.processing-notice {
+  margin: 12px 16px;
+}
+
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.collection-settings-note {
+  margin-bottom: 12px;
+}
+
+.collection-picker {
+  margin-block: 12px;
+}
+
+.collection-picker input[type="number"] {
+  width: 4.5rem;
+  padding: 4px;
+}
+
+.collection-picker-list,
+.collection-picker-log {
+  margin-block: 12px;
+  max-height: 18rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.collection-picker-list table {
+  width: 100%;
+  table-layout: fixed;
+  text-align: left;
+  font-size: 0.75rem;
+}
+
+.collection-picker-list th:first-child {
+  width: 3.5rem;
+}
+
+.collection-picker-list th:last-child {
+  width: 5rem;
+}
+
+.collection-picker-list th,
+.collection-picker-list td {
+  padding: 6px 10px;
+}
+
+.collection-picker-list td:last-child {
+  white-space: nowrap;
+}
+
+.collection-picker-log {
+  min-height: 3rem;
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 0.8rem monospace;
+}
+
+@media (max-width: 640px) {
+  .settings-field {
+    grid-template-columns: 1fr;
+  }
+}
+
 .collection-shell.app-shell {
   height: auto;
   min-height: 100dvh;
@@ -943,6 +1111,24 @@ body {
   padding: 22px;
   box-shadow: 0 22px 50px rgba(20, 16, 12, 0.25);
   animation: fadeUp 0.3s ease;
+}
+
+.confirmation-dialog {
+  margin: auto;
+  color: inherit;
+}
+
+.confirmation-dialog::backdrop {
+  background: rgba(20, 16, 12, 0.4);
+}
+
+.confirmation-dialog .modal-subtitle {
+  overflow-wrap: anywhere;
+}
+
+.confirmation-dialog .settings-actions {
+  justify-content: flex-end;
+  margin-top: 16px;
 }
 
 .demo-modal {

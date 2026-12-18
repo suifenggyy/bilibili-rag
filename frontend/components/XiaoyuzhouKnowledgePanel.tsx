@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import CollectionPicker from "@/components/CollectionPicker";
 import { XiaoyuzhouSubscription, XiaoyuzhouBuildStatus, xiaoyuzhouApi } from "@/lib/api";
 
 interface Props {
@@ -14,6 +15,8 @@ export default function XiaoyuzhouKnowledgePanel({ sessionId }: Props) {
     const [selected, setSelected] = useState<Set<number>>(new Set());
     const [loading, setLoading] = useState(true);
     const [building, setBuilding] = useState(false);
+    const [pickerBusy, setPickerBusy] = useState(false);
+    const [pickerRevision, setPickerRevision] = useState(0);
     const [progress, setProgress] = useState<XiaoyuzhouBuildStatus | null>(null);
     const [message, setMessage] = useState<string | null>(null);
 
@@ -190,6 +193,7 @@ export default function XiaoyuzhouKnowledgePanel({ sessionId }: Props) {
         setMessage(null);
         try {
             const res = await xiaoyuzhouApi.exportMarkdown(sessionId, Array.from(selected), "auto", episodeLimit);
+            setPickerRevision((value) => value + 1);
             for (;;) {
                 const status = await xiaoyuzhouApi.getExportStatus(res.task_id);
                 setProgress(status);
@@ -415,6 +419,10 @@ export default function XiaoyuzhouKnowledgePanel({ sessionId }: Props) {
             </div>
 
             <div className="panel-footer">
+                <CollectionPicker platform="xiaoyuzhou" revision={pickerRevision} scope={{ session_id: sessionId, source_ids: Array.from(selected) }}
+                    disabled={!selected.size || building} onBusyChange={setPickerBusy}
+                    start={async (ids) => (await xiaoyuzhouApi.exportMarkdown(sessionId, Array.from(selected), "auto", 0, ids)).task_id} />
+
                 {/* 集数限制 */}
                 <div className="flex items-center gap-2 mb-3">
                     <span className="text-xs text-[var(--muted)]">每播客最多</span>
@@ -470,13 +478,13 @@ export default function XiaoyuzhouKnowledgePanel({ sessionId }: Props) {
 
                 <button
                     onClick={handleBuild}
-                    disabled={selected.size === 0 || building}
+                    disabled={pickerBusy || selected.size === 0 || building}
                     className="btn btn-primary w-full"
                 >
                     {building
                         ? progress?.current_step || "处理中..."
                         : selected.size > 0
-                        ? `收录为 Markdown (${selected.size} 个播客)`
+                        ? `批量收录为 Markdown (${selected.size} 个播客)`
                         : "选择播客"}
                 </button>
                 <p className="text-xs text-[var(--muted)] text-center mt-2">

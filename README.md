@@ -47,7 +47,7 @@ bilibili-rag/
 │       ├── asr_local.py          # Ollama 本地 ASR 服务（Whisper）
 │       ├── asr_whisper.py        # openai-whisper 本地 ASR 服务
 │       ├── asr_factory.py        # ASR 后端选择工厂
-│       ├── douyin.py             # 抖音 API 封装（Evil0ctal 中间层）
+│       ├── douyin.py             # 抖音服务（直接调用子模块）
 │       ├── douyin_fetcher.py     # 抖音音频下载 + ASR 转写
 │       ├── instapaper.py         # Instapaper OAuth 1.0a xAuth 认证 + 书签 API
 │       ├── article_fetcher.py    # 文章正文提取（requests + trafilatura，Playwright 回退）
@@ -194,7 +194,6 @@ WHISPER_LANGUAGE=zh                  # 语言提示，留空则自动检测
 # ── 抖音导出 ──────────────────────────────────────────────
 # 浏览器手动复制：Chrome → douyin.com → F12 → Application → Cookies
 DOUYIN_COOKIE=
-# DOUYIN_EVIL0CTAL_URL 已废弃：Evil0ctal 已作为 git submodule 集成，无需单独部署
 
 # ── Instapaper 导出 ────────────────────────────────────────
 # 申请 API Key：https://www.instapaper.com/main/request_oauth_consumer_token
@@ -250,8 +249,15 @@ npm run dev
 
 ### 使用流程
 
-1. 打开 `http://localhost:3000`。在 **收藏收录** 中选择 B 站、抖音、Instapaper、YouTube 或小宇宙并导出 Markdown。仅 B 站收录需要 B 站扫码登录。
-2. 打开 **知识流水线**，点击 **运行待处理**，查看本次 Inbox 处理进度和失败原因。原始 Markdown 保留在 Inbox，知识笔记及主题页会写入配置的 Obsidian Vault。
+1. 在本机打开 `http://localhost:3000`，可在 **设置 → 语音转写** 中为 B 站、抖音、YouTube 和小宇宙统一选择转写方式。设置页直接编辑服务端已有的 `.env`；凭据默认隐藏，可按项显示。平台会话仍保存在各自的存储中。
+2. 在 **收藏收录** 中选择 B 站、抖音、Instapaper、YouTube 或小宇宙，点击「刷新可收录内容」实时查看获取和核对进度；刷新失败时保留同一来源原有列表。可按列表顺序选前 N 条尚未成功收录的内容，也可手动勾选；点击「收录所选」后，页面实时显示条目状态和日志，Markdown 写入 Obsidian Inbox。原有批量收录入口仍可用。
+3. 打开 **知识流水线**，点击 **运行待处理**，查看本次 Inbox 处理进度和失败原因。原始 Markdown 保留在 Inbox，知识笔记及主题页会写入配置的 Obsidian Vault。
+
+保存后，新发起的网页收录和知识流水线任务读取更新后的配置，正在运行的任务不受影响。进程环境变量优先于 `.env`；标为「需重启」的配置仍须重启后端。
+
+**收录记录**可在后端所在电脑打开 Inbox 或 Markdown 所在文件夹。失败条目可以单独重试；缺少来源信息的旧记录需回来源页重新勾选，使用临时凭据的记录可在来源页重新登录后重试。确认删除失败记录后，会同时删除可核对的关联 Inbox Markdown；原收藏、已修改或无法核对的文件，以及流水线生成的知识笔记都不会被删除。
+
+来源页会回填已有配置：抖音的手动 Cookie、Instapaper 凭据、YouTube 已保存的 Cookie 和 `YOUTUBE_AFTER_DATE`。Cookie、密码和密钥默认遮罩；未编辑的抖音和 Instapaper 配置仍由后端在任务开始时读取。
 
 流水线运行接口仅对本机工作台开放；一次只允许一个网页运行任务，服务进程重启后清空本次运行状态。完整流程见 [收藏内容进入 Obsidian 知识库的流程](docs/knowledge-pipeline-flow.md)。
 

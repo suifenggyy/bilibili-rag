@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import CollectionPicker from "@/components/CollectionPicker";
 import {
   InstapaperFolder,
   InstapaperExportRequest,
@@ -18,13 +19,18 @@ const BUILTIN_FOLDERS: InstapaperFolder[] = [
   { folder_id: "archive", title: "已归档" },
 ];
 
-export default function InstapaperExportPanel() {
+const credentialKeys = ["INSTAPAPER_CONSUMER_KEY", "INSTAPAPER_CONSUMER_SECRET", "INSTAPAPER_EMAIL", "INSTAPAPER_PASSWORD"] as const;
+
+export default function InstapaperExportPanel({ active }: { active: boolean }) {
   // 认证
-  const [consumerKey, setConsumerKey] = useState("");
-  const [consumerSecret, setConsumerSecret] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
+  const [consumerKey, setConsumerKey] = useState<string | null>(null);
+  const [consumerSecret, setConsumerSecret] = useState<string | null>(null);
+  const [email, setEmail] = useState<string | null>(null);
+  const [password, setPassword] = useState<string | null>(null);
+  const [defaults, setDefaults] = useState<Record<string, string>>({});
+  const [defaultsError, setDefaultsError] = useState(false);
+  const [showSecrets, setShowSecrets] = useState(false);
+  const secretInputType = showSecrets && active ? "text" : "password";
   const [savedSessionId, setSavedSessionId] = useState<string | null>(null);
   const [credsSaved, setCredsSaved] = useState(false);
 
@@ -40,6 +46,8 @@ export default function InstapaperExportPanel() {
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<InstapaperExportJobStatus | null>(null);
   const [starting, setStarting] = useState(false);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const [pickerRevision, setPickerRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -61,16 +69,25 @@ export default function InstapaperExportPanel() {
     });
   }, []);
 
-  // 从 .env 预填凭据（若字段为空）
   useEffect(() => {
-    settingsApi.getPrefill().then((cfg) => {
-      if (cfg.instapaper_consumer_key && !consumerKey) setConsumerKey(cfg.instapaper_consumer_key);
-      if (cfg.instapaper_consumer_secret && !consumerSecret) setConsumerSecret(cfg.instapaper_consumer_secret);
-      if (cfg.instapaper_email && !email) setEmail(cfg.instapaper_email);
-      if (cfg.instapaper_password && !password) setPassword(cfg.instapaper_password);
-    }).catch(() => {});
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (!active || credsSaved) return;
+    let current = true;
+    void Promise.all(credentialKeys.map(async (key) => {
+      const { value } = await settingsApi.reveal(key);
+      return [key, value ?? ""] as const;
+    })).then((entries) => {
+      if (current) {
+        setDefaults(Object.fromEntries(entries));
+        setDefaultsError(false);
+      }
+    }).catch(() => {
+      if (current) {
+        setDefaults({});
+        setDefaultsError(true);
+      }
+    });
+    return () => { current = false; };
+  }, [active, credsSaved]);
 
   // 轮询任务状态
   useEffect(() => {
@@ -106,14 +123,16 @@ export default function InstapaperExportPanel() {
     });
   };
 
+  const credentials = {
+    consumer_key: consumerKey ?? "",
+    consumer_secret: consumerSecret ?? "",
+    email: email ?? "",
+    password: password ?? "",
+  };
+
   const saveCredentials = async (sid: string) => {
     try {
-      await instapaperExportApi.saveSession(sid, {
-        consumer_key: consumerKey,
-        consumer_secret: consumerSecret,
-        email,
-        password,
-      });
+      await instapaperExportApi.saveSession(sid, credentials);
       localStorage.setItem(INSTAPAPER_SESSION_KEY, sid);
       setSavedSessionId(sid);
       setCredsSaved(true);
@@ -127,26 +146,23 @@ export default function InstapaperExportPanel() {
     }
     setSavedSessionId(null);
     setCredsSaved(false);
-    setConsumerKey("");
-    setConsumerSecret("");
-    setEmail("");
-    setPassword("");
+    setConsumerKey(null);
+    setConsumerSecret(null);
+    setEmail(null);
+    setPassword(null);
     setFolders(BUILTIN_FOLDERS);
   };
 
   const handleLoadFolders = async () => {
-    if (!consumerKey || !consumerSecret || !email || !password) {
-      setError("请先填写完整的凭据信息再加载文件夹");
-      return;
-    }
     setError(null);
     setLoadingFolders(true);
     try {
-      const res = await instapaperExportApi.getFolders(consumerKey, consumerSecret, email, password);
+      const res = await instapaperExportApi.getFolders(credentials.consumer_key, credentials.consumer_secret, credentials.email, credentials.password);
       setFolders(res.folders);
       // Save credentials on first successful verification
-      const sid = savedSessionId || crypto.randomUUID();
-      await saveCredentials(sid);
+      if (consumerKey && consumerSecret && email && password) {
+        await saveCredentials(savedSessionId || crypto.randomUUID());
+      }
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "加载文件夹失败，请检查凭据";
       setError(msg);
@@ -157,14 +173,6 @@ export default function InstapaperExportPanel() {
   };
 
   const handleStart = async () => {
-    if (!consumerKey || !consumerSecret) {
-      setError("请填写 API Consumer Key 和 Consumer Secret");
-      return;
-    }
-    if (!email || !password) {
-      setError("请填写 Instapaper 登录邮箱和密码");
-      return;
-    }
     if (selectedFolders.size === 0) {
       setError("请至少选择一个文件夹");
       return;
@@ -175,10 +183,7 @@ export default function InstapaperExportPanel() {
     setJobId(null);
 
     const req: InstapaperExportRequest = {
-      consumer_key: consumerKey,
-      consumer_secret: consumerSecret,
-      email,
-      password,
+      ...credentials,
       folders: Array.from(selectedFolders),
       limit,
     };
@@ -186,6 +191,7 @@ export default function InstapaperExportPanel() {
     try {
       const res = await instapaperExportApi.start(req);
       setJobId(res.job_id);
+      setPickerRevision((value) => value + 1);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "启动失败";
       setError(msg);
@@ -252,18 +258,20 @@ export default function InstapaperExportPanel() {
           </div>
 
           <div className="instapaper-hint">
+            未修改的回填凭据由后端从最新设置读取。{" "}
             <a href="https://www.instapaper.com/main/request_oauth_consumer_token" target="_blank" rel="noopener noreferrer">
               申请 Consumer Key/Secret →
             </a>
           </div>
+          {defaultsError && <p role="alert" className="ollama-hint">无法读取设置中的 Instapaper 凭据，可手动填写。</p>}
 
           <div className="douyin-fields">
             <div className="ollama-field">
               <label className="ollama-label">Consumer Key</label>
               <input
                 className="ollama-input"
-                type="text"
-                value={consumerKey}
+                type={secretInputType}
+                value={consumerKey ?? defaults.INSTAPAPER_CONSUMER_KEY ?? ""}
                 onChange={(e) => setConsumerKey(e.target.value)}
                 placeholder="Instapaper Consumer Key"
                 autoComplete="off"
@@ -273,8 +281,8 @@ export default function InstapaperExportPanel() {
               <label className="ollama-label">Consumer Secret</label>
               <input
                 className="ollama-input"
-                type="password"
-                value={consumerSecret}
+                type={secretInputType}
+                value={consumerSecret ?? defaults.INSTAPAPER_CONSUMER_SECRET ?? ""}
                 onChange={(e) => setConsumerSecret(e.target.value)}
                 placeholder="Instapaper Consumer Secret"
                 autoComplete="off"
@@ -285,7 +293,7 @@ export default function InstapaperExportPanel() {
               <input
                 className="ollama-input"
                 type="email"
-                value={email}
+                value={email ?? defaults.INSTAPAPER_EMAIL ?? ""}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="your@email.com"
               />
@@ -295,8 +303,8 @@ export default function InstapaperExportPanel() {
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <input
                   className="ollama-input"
-                  type={showPassword ? "text" : "password"}
-                  value={password}
+                  type={secretInputType}
+                  value={password ?? defaults.INSTAPAPER_PASSWORD ?? ""}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Instapaper 密码"
                   style={{ flex: 1 }}
@@ -304,10 +312,10 @@ export default function InstapaperExportPanel() {
                 <button
                   className="btn btn-outline"
                   style={{ padding: "4px 10px", fontSize: 12 }}
-                  onClick={() => setShowPassword(!showPassword)}
+                  onClick={() => setShowSecrets(!showSecrets)}
                   type="button"
                 >
-                  {showPassword ? "隐藏" : "显示"}
+                  {showSecrets ? "隐藏凭据" : "显示凭据"}
                 </button>
               </div>
             </div>
@@ -368,10 +376,16 @@ export default function InstapaperExportPanel() {
           </div>
         </section>
 
+        <CollectionPicker platform="instapaper" revision={pickerRevision} scope={{ ...credentials, folders: Array.from(selectedFolders) }}
+          disabled={!selectedFolders.size || starting || (!!jobId && !isDone && !isFailed)} onBusyChange={setPickerBusy}
+          start={async (ids) => (await instapaperExportApi.start({
+            ...credentials, folders: Array.from(selectedFolders), item_ids: ids,
+          })).job_id} downloadUrl={instapaperExportApi.getDownloadUrl} />
+
         {/* Step 3: 执行 */}
         <section className="export-step">
           <div className="export-step-title">
-            <span className="step-badge">3</span> 开始导出
+            <span className="step-badge">3</span> 批量导出
           </div>
 
           <p className="ollama-hint" style={{ marginBottom: 12 }}>
@@ -391,7 +405,7 @@ export default function InstapaperExportPanel() {
             <button
               className="btn btn-primary btn-export"
               onClick={handleStart}
-              disabled={starting || selectedFolders.size === 0}
+              disabled={pickerBusy || starting || selectedFolders.size === 0}
             >
               {starting ? "登录验证中..." : `导出 ${selectedFolders.size} 个文件夹`}
             </button>

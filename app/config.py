@@ -3,6 +3,8 @@ Bilibili RAG 知识库系统
 
 核心配置模块
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pydantic_settings import BaseSettings
 from pydantic import Field, AliasChoices
 from typing import Optional
@@ -197,14 +199,14 @@ class Settings(BaseSettings):
                 api_key = getattr(self, builtin["api_key_field"], "")
             # 允许环境变量覆盖
             env_prefix = f"LLM_PROVIDER_{provider.upper()}"
-            base_url = os.environ.get(f"{env_prefix}_BASE_URL", base_url)
-            api_key = os.environ.get(f"{env_prefix}_API_KEY", api_key)
+            base_url = _runtime_env(f"{env_prefix}_BASE_URL", base_url)
+            api_key = _runtime_env(f"{env_prefix}_API_KEY", api_key)
             return LLMProviderConfig(name=provider, base_url=base_url, api_key=api_key)
 
         # 自定义提供方：只从环境变量读取
         env_prefix = f"LLM_PROVIDER_{provider.upper()}"
-        base_url = os.environ.get(f"{env_prefix}_BASE_URL", "")
-        api_key = os.environ.get(f"{env_prefix}_API_KEY", "")
+        base_url = _runtime_env(f"{env_prefix}_BASE_URL", "")
+        api_key = _runtime_env(f"{env_prefix}_API_KEY", "")
         return LLMProviderConfig(name=provider, base_url=base_url, api_key=api_key)
 
     def get_llm_config(self, role: str):
@@ -225,7 +227,7 @@ class Settings(BaseSettings):
         env_prefix = f"LLM_{role.upper()}"
 
         def _env(name: str, default: str = "") -> str:
-            return os.environ.get(name, default)
+            return _runtime_env(name, default)
 
         # 1. Resolve model spec: LLM_<ROLE>_MODEL or default
         model_spec = _env(f"{env_prefix}_MODEL") or self._expand_model_spec(defaults["model_spec"])
@@ -452,7 +454,34 @@ class Settings(BaseSettings):
 
 
 # 全局配置实例
-settings = Settings()
+_startup_settings = Settings()
+_task_settings: ContextVar[tuple[Settings, dict[str, str | None]] | None] = ContextVar(
+    "task_settings", default=None
+)
+
+
+def _runtime_env(name: str, default: str) -> str:
+    current = _task_settings.get()
+    value = current[1].get(name) if current else None
+    return os.environ.get(name, value if value is not None else default)
+
+
+@contextmanager
+def use_settings(snapshot: tuple[Settings, dict[str, str | None]]):
+    token = _task_settings.set(snapshot)
+    try:
+        yield
+    finally:
+        _task_settings.reset(token)
+
+
+class _SettingsProxy:
+    def __getattr__(self, name: str):
+        current = _task_settings.get()
+        return getattr(current[0] if current else _startup_settings, name)
+
+
+settings = _SettingsProxy()
 
 
 def ensure_directories():

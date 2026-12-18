@@ -2,7 +2,10 @@
 内容处理状态服务
 统一管理 ContentProcessingRecord 的读写，供各平台路由调用。
 """
+import asyncio
 from datetime import datetime
+from hashlib import file_digest
+from pathlib import Path
 from typing import Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,12 +61,20 @@ class ProcessingStatusService:
         rec.summary_block = summary_block
         rec.updated_at = datetime.utcnow()
 
+    @staticmethod
+    def markdown_digest(path: Path) -> str:
+        with path.open("rb") as file:
+            return file_digest(file, "sha256").hexdigest()
+
     async def mark_completed(
         self, db: AsyncSession, rec: ContentProcessingRecord, md_path: Optional[str] = None
     ) -> None:
         rec.stage = "completed"
+        rec.failed_stage = None
+        rec.error_message = None
         if md_path is not None:
             rec.md_path = md_path
+            rec.md_sha256 = await asyncio.to_thread(self.markdown_digest, Path(md_path))
         rec.updated_at = datetime.utcnow()
 
     async def mark_failed(

@@ -1,18 +1,18 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import CollectionPicker from "@/components/CollectionPicker";
 import {
   DouyinExportRequest,
   DouyinExportJobStatus,
   DouyinQRCodeResponse,
   DouyinCreator,
   douyinExportApi,
-  douyinCreatorApi,
   settingsApi,
+  douyinCreatorApi,
 } from "@/lib/api";
 
 const DOUYIN_SESSION_KEY = "douyin_session_id";
-type ASRBackend = "auto" | "dashscope" | "ollama" | "whisper";
 type CookieMode = "qrcode" | "manual";
 type QRStatus = "idle" | "loading" | "waiting" | "scanned" | "confirmed" | "expired" | "error";
 
@@ -20,12 +20,14 @@ interface Props {
   sessionId: string;
 }
 
-export default function DouyinExportPanel({ sessionId }: Props) {
+export default function DouyinExportPanel({ sessionId, active }: Props & { active: boolean }) {
   // Cookie 获取方式
   const [cookieMode, setCookieMode] = useState<CookieMode>("qrcode");
-  const [cookie, setCookie] = useState("");
+  const [cookie, setCookie] = useState<string | null>(null);
+  const [configuredCookie, setConfiguredCookie] = useState("");
+  const [cookieVisible, setCookieVisible] = useState(false);
+  const [cookieLoadError, setCookieLoadError] = useState(false);
   const [douyinSessionId, setDouyinSessionId] = useState<string | null>(null);
-  const [evil0ctalUrl, setEvil0ctalUrl] = useState("http://localhost:2333");
   const [limit, setLimit] = useState<number>(0);
 
   // QR 登录状态
@@ -35,16 +37,13 @@ export default function DouyinExportPanel({ sessionId }: Props) {
   const qrPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // ASR 配置
-  const [asrBackend, setAsrBackend] = useState<ASRBackend>("auto");
-  const [ollamaUrl, setOllamaUrl] = useState("http://localhost:11434");
-  const [ollamaModel, setOllamaModel] = useState("whisper");
-  const [ollamaLanguage, setOllamaLanguage] = useState("zh");
-  const showOllamaSettings = asrBackend === "ollama";
 
   // 任务状态
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<DouyinExportJobStatus | null>(null);
   const [starting, setStarting] = useState(false);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const [pickerRevision, setPickerRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -60,6 +59,23 @@ export default function DouyinExportPanel({ sessionId }: Props) {
   const [creatorMessage, setCreatorMessage] = useState<string | null>(null);
   const [showCreators, setShowCreators] = useState(false);
 
+  useEffect(() => {
+    if (!active || cookieMode !== "manual") return;
+    let current = true;
+    void settingsApi.reveal("DOUYIN_COOKIE").then(({ value }) => {
+      if (current) {
+        setConfiguredCookie(value ?? "");
+        setCookieLoadError(false);
+      }
+    }).catch(() => {
+      if (current) {
+        setConfiguredCookie("");
+        setCookieLoadError(true);
+      }
+    });
+    return () => { current = false; };
+  }, [active, cookieMode]);
+
   // 页面挂载时：尝试从 localStorage 恢复已保存的 Cookie
   useEffect(() => {
     const savedId = localStorage.getItem(DOUYIN_SESSION_KEY);
@@ -73,17 +89,6 @@ export default function DouyinExportPanel({ sessionId }: Props) {
       // 会话已失效，清除
       localStorage.removeItem(DOUYIN_SESSION_KEY);
     });
-  }, []);
-
-  // 从 .env 预填 Cookie（若 Cookie 为空）
-  useEffect(() => {
-    settingsApi.getPrefill().then((cfg) => {
-      if (cfg.douyin_cookie && !cookie) {
-        setCookie(cfg.douyin_cookie);
-        setCookieMode("manual");
-      }
-    }).catch(() => {});
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 轮询导出任务状态
@@ -228,28 +233,20 @@ export default function DouyinExportPanel({ sessionId }: Props) {
   // ==================== 导出 ====================
 
   const handleStart = async () => {
-    if (!cookie.trim()) {
-      setError(cookieMode === "qrcode" ? "请先完成扫码登录" : "请填入抖音 Cookie");
-      return;
-    }
     setError(null);
     setStarting(true);
     setJobStatus(null);
     setJobId(null);
 
     const req: DouyinExportRequest = {
-      cookie: cookie.trim(),
-      evil0ctal_url: evil0ctalUrl,
+      cookie: cookie?.trim() ?? "",
       limit,
-      asr_backend: asrBackend,
-      ollama_url: ollamaUrl,
-      ollama_model: ollamaModel,
-      ollama_language: ollamaLanguage,
     };
 
     try {
       const res = await douyinExportApi.start(req);
       setJobId(res.job_id);
+      setPickerRevision((value) => value + 1);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "启动失败";
       setError(msg);
@@ -274,7 +271,7 @@ export default function DouyinExportPanel({ sessionId }: Props) {
       localStorage.removeItem(DOUYIN_SESSION_KEY);
     }
     setDouyinSessionId(null);
-    setCookie("");
+    setCookie(null);
     setQrStatus("idle");
     setQrMessage("");
     setQrData(null);
@@ -290,7 +287,7 @@ export default function DouyinExportPanel({ sessionId }: Props) {
   const isRunning = jobStatus?.status === "pending" || jobStatus?.status === "running";
   const isDone = jobStatus?.status === "completed";
   const isFailed = jobStatus?.status === "failed";
-  const hasCookie = !!cookie.trim();
+  const hasCookie = !!cookie?.trim();
 
   return (
     <div className="export-panel">
@@ -304,7 +301,7 @@ export default function DouyinExportPanel({ sessionId }: Props) {
           抖音收藏夹导出
         </h2>
         <p className="export-desc">
-          将抖音收藏夹视频音频转写为 Markdown 文件。需要本地运行 Evil0ctal API 服务。
+          将抖音收藏夹视频的音频转写成 Markdown，保存到 Obsidian Inbox。
         </p>
       </div>
 
@@ -328,7 +325,7 @@ export default function DouyinExportPanel({ sessionId }: Props) {
             <button
               className={`workspace-tab ${cookieMode === "manual" ? "workspace-tab-active" : ""}`}
               style={{ fontSize: 13 }}
-              onClick={() => setCookieMode("manual")}
+              onClick={() => { setCookieVisible(false); setCookieMode("manual"); }}
             >
               🔑 手动 Cookie
             </button>
@@ -434,37 +431,30 @@ export default function DouyinExportPanel({ sessionId }: Props) {
               <p className="ollama-hint" style={{ marginBottom: 8 }}>
                 Chrome 打开 douyin.com 并登录 → F12 → Application → Cookies → douyin.com → 复制所有字段
               </p>
-              <textarea
+              <input
                 className="douyin-cookie-input"
+                aria-label="抖音 Cookie"
+                type={cookieVisible && active ? "text" : "password"}
                 placeholder={"ttwid=xxx; sessionid=xxx; odin_tt=xxx; msToken=xxx; ..."}
-                value={cookie}
+                value={cookie ?? configuredCookie}
                 onChange={(e) => setCookie(e.target.value)}
-                rows={3}
+                autoComplete="off"
               />
+              <button type="button" className="btn btn-outline" onClick={() => setCookieVisible(!cookieVisible)}
+                disabled={!(cookie ?? configuredCookie)}>{cookieVisible ? "隐藏 Cookie" : "显示 Cookie"}</button>
+              {cookieLoadError && <p role="alert" className="ollama-hint">无法读取设置中的 Cookie，可手动填写。</p>}
             </div>
           )}
 
           {/* 已有 Cookie 提示 */}
           {hasCookie && cookieMode === "qrcode" && qrStatus !== "confirmed" && (
             <p className="ollama-hint" style={{ marginTop: 8, textAlign: "center" }}>
-              已有 Cookie（{cookie.length} 字符）
+              已有 Cookie（{cookie?.length} 字符）
             </p>
           )}
+          {!hasCookie && <p className="ollama-hint">{cookie === null && configuredCookie ? "已回填设置中的 Cookie；未修改时，收录使用后端最新配置。" : "未扫码或填写 Cookie 时，收录使用设置页中的 DOUYIN_COOKIE。"}</p>}
 
           <div className="douyin-fields" style={{ marginTop: 16 }}>
-            <div className="ollama-field">
-              <label className="ollama-label">Evil0ctal API 地址</label>
-              <input
-                className="ollama-input"
-                value={evil0ctalUrl}
-                onChange={(e) => setEvil0ctalUrl(e.target.value)}
-                placeholder="http://localhost:2333"
-              />
-              <span className="ollama-hint">
-                需先部署：<code>git clone https://github.com/Evil0ctal/Douyin_TikTok_Download_API && python main.py</code>
-              </span>
-            </div>
-
             <div className="ollama-field">
               <label className="ollama-label">导出数量限制</label>
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -482,78 +472,14 @@ export default function DouyinExportPanel({ sessionId }: Props) {
           </div>
         </section>
 
-        {/* Step 2: ASR 后端 */}
+        <CollectionPicker platform="douyin" revision={pickerRevision} scope={{ cookie: cookie?.trim() ?? "" }}
+          disabled={starting || (!!jobId && !isDone && !isFailed)} onBusyChange={setPickerBusy}
+          start={async (ids) => (await douyinExportApi.start({ cookie: cookie?.trim() ?? "", item_ids: ids })).job_id}
+          downloadUrl={douyinExportApi.getDownloadUrl} />
+
         <section className="export-step">
           <div className="export-step-title">
-            <span className="step-badge">2</span> 转写方式
-          </div>
-
-          <div className="asr-options">
-            {(["auto", "dashscope", "ollama", "whisper"] as ASRBackend[]).map((b) => (
-              <label key={b} className={`asr-option ${asrBackend === b ? "asr-option-active" : ""}`}>
-                <input
-                  type="radio"
-                  name="douyin_asr_backend"
-                  value={b}
-                  checked={asrBackend === b}
-                  onChange={() => setAsrBackend(b)}
-                  className="sr-only"
-                />
-                <div className="asr-option-content">
-                  <span className="asr-option-name">
-                    {b === "auto" ? "自动选择" : b === "dashscope" ? "DashScope 云端"
-                      : b === "ollama" ? "Ollama 本地" : "openai-whisper 本地"}
-                  </span>
-                  <span className="asr-option-desc">
-                    {b === "auto" ? "按 .env 中 ASR_BACKEND 选择"
-                      : b === "dashscope" ? "paraformer-v2，中文效果最佳"
-                      : b === "ollama" ? "Whisper，需本地 Ollama 服务"
-                      : "Whisper，直接在本机运行，无需额外服务"}
-                  </span>
-                </div>
-              </label>
-            ))}
-          </div>
-
-          {showOllamaSettings && (
-            <div className="ollama-settings">
-              <div className="ollama-field">
-                <label className="ollama-label">服务地址</label>
-                <input
-                  className="ollama-input"
-                  value={ollamaUrl}
-                  onChange={(e) => setOllamaUrl(e.target.value)}
-                  placeholder="http://localhost:11434"
-                />
-              </div>
-              <div className="ollama-field">
-                <label className="ollama-label">模型</label>
-                <input
-                  className="ollama-input"
-                  value={ollamaModel}
-                  onChange={(e) => setOllamaModel(e.target.value)}
-                  placeholder="whisper"
-                />
-                <span className="ollama-hint">可选：whisper · whisper:large</span>
-              </div>
-              <div className="ollama-field">
-                <label className="ollama-label">语言</label>
-                <input
-                  className="ollama-input ollama-input-sm"
-                  value={ollamaLanguage}
-                  onChange={(e) => setOllamaLanguage(e.target.value)}
-                  placeholder="zh"
-                />
-                <span className="ollama-hint">留空自动检测</span>
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Step 3: 执行 */}
-        <section className="export-step">
-          <div className="export-step-title">
-            <span className="step-badge">3</span> 开始导出
+            <span className="step-badge">2</span> 批量导出
           </div>
 
           {error && (
@@ -569,7 +495,7 @@ export default function DouyinExportPanel({ sessionId }: Props) {
             <button
               className="btn btn-primary btn-export"
               onClick={handleStart}
-              disabled={starting || !hasCookie}
+              disabled={pickerBusy || starting}
             >
               {starting ? "启动中..." : (limit > 0 ? `导出最新 ${limit} 个视频` : "导出全部收藏视频")}
             </button>

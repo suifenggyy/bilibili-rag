@@ -22,7 +22,7 @@ def require_local_workspace(request: Request) -> None:
     except ValueError:
         valid_origin = valid_host = False
     if not request.client or request.client.host not in localhost or not valid_host or not valid_origin:
-        raise HTTPException(403, "知识流水线仅允许在本机工作台使用")
+        raise HTTPException(403, "此操作仅允许在本机工作台使用")
 
 
 router = APIRouter(

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import CollectionPicker from "@/components/CollectionPicker";
 import {
   FavoriteFolder,
   ExportRequest,
@@ -14,22 +15,16 @@ interface Props {
   sessionId: string;
 }
 
-type ASRBackend = "auto" | "dashscope" | "ollama" | "whisper";
-
 export default function ExportPanel({ sessionId }: Props) {
   const [folders, setFolders] = useState<FavoriteFolder[]>([]);
   const [loadingFolders, setLoadingFolders] = useState(true);
   const [selectedFolders, setSelectedFolders] = useState<Set<number>>(new Set());
 
-  const [asrBackend, setAsrBackend] = useState<ASRBackend>("auto");
-  const [ollamaUrl, setOllamaUrl] = useState("http://localhost:11434");
-  const [ollamaModel, setOllamaModel] = useState("whisper");
-  const [ollamaLanguage, setOllamaLanguage] = useState("zh");
-  const [showOllamaSettings, setShowOllamaSettings] = useState(false);
-
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<ExportJobStatus | null>(null);
   const [starting, setStarting] = useState(false);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const [pickerRevision, setPickerRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -79,11 +74,6 @@ export default function ExportPanel({ sessionId }: Props) {
     };
   }, [jobId]);
 
-  // 显示/隐藏 Ollama 设置
-  useEffect(() => {
-    setShowOllamaSettings(asrBackend === "ollama");
-  }, [asrBackend]);
-
   const toggleFolder = (mediaId: number) => {
     setSelectedFolders((prev) => {
       const next = new Set(prev);
@@ -112,15 +102,12 @@ export default function ExportPanel({ sessionId }: Props) {
 
     const req: ExportRequest = {
       folder_ids: Array.from(selectedFolders),
-      asr_backend: asrBackend,
-      ollama_url: ollamaUrl,
-      ollama_model: ollamaModel,
-      ollama_language: ollamaLanguage,
     };
 
     try {
       const res = await exportApi.start(req, sessionId);
       setJobId(res.job_id);
+      setPickerRevision((value) => value + 1);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "启动失败";
       setError(msg);
@@ -206,87 +193,14 @@ export default function ExportPanel({ sessionId }: Props) {
           )}
         </section>
 
-        {/* Step 2: 选择 ASR 后端 */}
+        <CollectionPicker platform="bilibili" revision={pickerRevision} scope={{ session_id: sessionId, source_ids: Array.from(selectedFolders) }}
+          disabled={!selectedFolders.size || starting || (!!jobId && !isDone && !isFailed)} onBusyChange={setPickerBusy}
+          start={async (ids) => (await exportApi.start({ folder_ids: Array.from(selectedFolders), item_ids: ids }, sessionId)).job_id}
+          downloadUrl={exportApi.getDownloadUrl} />
+
         <section className="export-step">
           <div className="export-step-title">
-            <span className="step-badge">2</span> 转写方式
-          </div>
-
-          <div className="asr-options">
-            {(["auto", "dashscope", "ollama", "whisper"] as ASRBackend[]).map((b) => (
-              <label key={b} className={`asr-option ${asrBackend === b ? "asr-option-active" : ""}`}>
-                <input
-                  type="radio"
-                  name="asr_backend"
-                  value={b}
-                  checked={asrBackend === b}
-                  onChange={() => setAsrBackend(b)}
-                  className="sr-only"
-                />
-                <div className="asr-option-content">
-                  <span className="asr-option-name">
-                    {b === "auto"
-                      ? "自动选择"
-                      : b === "dashscope"
-                      ? "DashScope 云端"
-                      : b === "ollama"
-                      ? "Ollama 本地"
-                      : "openai-whisper 本地"}
-                  </span>
-                  <span className="asr-option-desc">
-                    {b === "auto"
-                      ? "按 .env 中 ASR_BACKEND 选择"
-                      : b === "dashscope"
-                      ? "paraformer-v2，中文效果最佳"
-                      : b === "ollama"
-                      ? "Whisper，需本地 Ollama 服务"
-                      : "Whisper，直接在本机运行，无需额外服务"}
-                  </span>
-                </div>
-              </label>
-            ))}
-          </div>
-
-          {/* Ollama 详细设置 */}
-          {showOllamaSettings && (
-            <div className="ollama-settings">
-              <div className="ollama-field">
-                <label className="ollama-label">服务地址</label>
-                <input
-                  className="ollama-input"
-                  value={ollamaUrl}
-                  onChange={(e) => setOllamaUrl(e.target.value)}
-                  placeholder="http://localhost:11434"
-                />
-              </div>
-              <div className="ollama-field">
-                <label className="ollama-label">模型</label>
-                <input
-                  className="ollama-input"
-                  value={ollamaModel}
-                  onChange={(e) => setOllamaModel(e.target.value)}
-                  placeholder="whisper"
-                />
-                <span className="ollama-hint">可选：whisper · whisper:large</span>
-              </div>
-              <div className="ollama-field">
-                <label className="ollama-label">语言</label>
-                <input
-                  className="ollama-input ollama-input-sm"
-                  value={ollamaLanguage}
-                  onChange={(e) => setOllamaLanguage(e.target.value)}
-                  placeholder="zh"
-                />
-                <span className="ollama-hint">留空自动检测</span>
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Step 3: 执行 */}
-        <section className="export-step">
-          <div className="export-step-title">
-            <span className="step-badge">3</span> 开始导出
+            <span className="step-badge">2</span> 批量导出
           </div>
 
           {error && (
@@ -302,7 +216,7 @@ export default function ExportPanel({ sessionId }: Props) {
             <button
               className="btn btn-primary btn-export"
               onClick={handleStart}
-              disabled={starting || selectedFolders.size === 0}
+              disabled={pickerBusy || starting || selectedFolders.size === 0}
             >
               {starting ? "启动中..." : `导出 ${selectedFolders.size} 个收藏夹`}
             </button>

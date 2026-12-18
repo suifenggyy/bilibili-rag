@@ -1,11 +1,15 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import ClampedTitle from "./ClampedTitle";
+import ConfirmationDialog from "./ConfirmationDialog";
 import {
+  type CollectionUpdate,
   ProcessingRecord,
   ProcessingContent,
   ProcessingStage,
   processingApi,
+  collectionApi,
 } from "@/lib/api";
 
 // ==================== 常量 ====================
@@ -15,6 +19,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   youtube: "YouTube",
   xiaoyuzhou: "小宇宙",
   douyin: "抖音",
+  instapaper: "Instapaper",
 };
 
 const STAGE_LABELS: Record<string, { label: string; color: string }> = {
@@ -300,10 +305,20 @@ function ContentModal({
 
 // ==================== 主组件 ====================
 
-export default function ProcessingStatusPanel() {
+export default function ProcessingStatusPanel({ biliSession, collectionSession }: {
+  biliSession: string | null;
+  collectionSession: string;
+}) {
   const [records, setRecords] = useState<ProcessingRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState<{ platform: ProcessingRecord["platform"]; jobId: string } | null>(null);
+  const [disconnected, setDisconnected] = useState(false);
+  const [connection, setConnection] = useState(0);
+  const [recordToDelete, setRecordToDelete] = useState<ProcessingRecord | null>(null);
 
   // Filters
   const [filterPlatform, setFilterPlatform] = useState<string>("");
@@ -336,6 +351,82 @@ export default function ProcessingStatusPanel() {
     });
     return () => { active = false; };
   }, [filterPlatform, filterStage, filterQ, refresh]);
+
+  useEffect(() => {
+    if (!retry) return;
+    const stream = collectionApi.events(retry.platform, retry.jobId);
+    const disconnect = () => {
+      stream.close();
+      setDisconnected(true);
+    };
+    stream.onmessage = ({ data }) => {
+      try {
+        const update: CollectionUpdate = JSON.parse(data);
+        const terminal = update.status === "completed" || update.status === "failed";
+        setNotice(update.message || (terminal ? "重试已结束" : "正在重试收录…"));
+        if (terminal) {
+          stream.close();
+          setRetry(null);
+          setRefresh((value) => value + 1);
+        }
+      } catch {
+        disconnect();
+      }
+    };
+    stream.onerror = disconnect;
+    return () => stream.close();
+  }, [retry, connection]);
+
+  async function act(action: () => Promise<void>) {
+    setBusy(true);
+    setActionError("");
+    setNotice("");
+    try {
+      await action();
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : "操作失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function deleteRecord(record: ProcessingRecord) {
+    setRecordToDelete(null);
+    void act(async () => {
+      await collectionApi.deleteFailedRecord(record.platform, record.content_id);
+      setNotice("失败记录及关联的本地 Markdown 已删除。");
+      setRefresh((value) => value + 1);
+    });
+  }
+
+  function retryRecord(record: ProcessingRecord) {
+    void act(async () => {
+      const sessionId = record.platform === "bilibili" ? biliSession ?? ""
+        : record.platform === "douyin" ? localStorage.getItem("douyin_session_id") ?? ""
+        : record.platform === "instapaper" ? localStorage.getItem("instapaper_session_id") ?? ""
+        : collectionSession;
+      const { job_id } = await collectionApi.retryFailedRecord(record.platform, record.content_id, sessionId);
+      setRetry({ platform: record.platform, jobId: job_id });
+      setDisconnected(false);
+      setNotice("正在重试收录…");
+    });
+  }
+
+  function reconnect() {
+    if (!retry) return;
+    void act(async () => {
+      if (await collectionApi.jobAvailable(retry.platform, retry.jobId)) {
+        setDisconnected(false);
+        setConnection((value) => value + 1);
+        setNotice("正在重新连接重试任务…");
+      } else {
+        setRetry(null);
+        setDisconnected(false);
+        setRefresh((value) => value + 1);
+        setActionError("重试任务已不存在，已重新读取收录记录。");
+      }
+    });
+  }
 
   const handleSearch = () => {
     if (filterQ === inputQ) return;
@@ -461,6 +552,10 @@ export default function ProcessingStatusPanel() {
         >
           {loading ? "加载中…" : "刷新"}
         </button>
+        <button type="button" className="btn btn-outline" disabled={busy}
+          onClick={() => void act(async () => { await collectionApi.openInbox(); })}>
+          打开本地 Inbox
+        </button>
 
         {/* Stats */}
         <div style={{ marginLeft: "auto", display: "flex", gap: 8, fontSize: 12, color: "#6b7280" }}>
@@ -475,7 +570,12 @@ export default function ProcessingStatusPanel() {
       </div>
 
       {/* Table area */}
-      <div style={{ flex: 1, overflowY: "auto" }}>
+      <div style={{ flex: 1, overflow: "auto" }}>
+        {actionError && <p className="pipeline-error" role="alert">{actionError}</p>}
+        {notice && <p className="processing-notice" role="status">{notice}</p>}
+        {disconnected && <p className="processing-notice" role="alert">
+          重试状态连接中断。 <button type="button" className="btn btn-outline" disabled={busy} onClick={reconnect}>重新连接</button>
+        </p>}
         {error && (
           <div style={{ padding: 20, color: "#ef4444", fontSize: 13 }}>{error}</div>
         )}
@@ -495,7 +595,7 @@ export default function ProcessingStatusPanel() {
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
             <thead>
               <tr style={{ background: "#f9fafb", borderBottom: "1px solid #f3f4f6" }}>
-                {["标题", "来源", "阶段进度", "状态", "更新时间"].map((h) => (
+                {["标题", "来源", "阶段进度", "状态", "更新时间", "操作"].map((h) => (
                   <th
                     key={h}
                     style={{
@@ -519,6 +619,7 @@ export default function ProcessingStatusPanel() {
             <tbody>
               {records.map((rec) => {
                 const key = `${rec.platform}:${rec.content_id}`;
+                const title = rec.title ?? rec.content_id;
                 return (
                   <tr
                     key={key}
@@ -537,29 +638,16 @@ export default function ProcessingStatusPanel() {
                         maxWidth: 300,
                       }}
                     >
-                      <button
+                      <ClampedTitle
+                        text={title}
                         onClick={() => setViewRecord(rec)}
-                        title="查看内容"
                         style={{
-                          background: "none",
-                          border: "none",
-                          padding: 0,
-                          cursor: "pointer",
-                          textAlign: "left",
                           color: rec.has_corrected ? "#1d4ed8" : "#374151",
                           fontWeight: 500,
                           fontSize: 13,
                           textDecoration: rec.has_corrected ? "underline" : "none",
-                          display: "-webkit-box",
-                          WebkitLineClamp: 2,
-                          WebkitBoxOrient: "vertical",
-                          overflow: "hidden",
-                          lineHeight: 1.4,
-                          maxWidth: 300,
                         }}
-                      >
-                        {rec.title ?? rec.content_id}
-                      </button>
+                      />
                     </td>
 
                     {/* Platform */}
@@ -609,7 +697,22 @@ export default function ProcessingStatusPanel() {
                     <td style={{ padding: "10px 12px", whiteSpace: "nowrap", color: "#9ca3af" }}>
                       {formatDate(rec.updated_at)}
                     </td>
-
+                    <td style={{ padding: "10px 12px" }}>
+                      <div className="processing-record-actions">
+                        {rec.has_markdown && (
+                          <button type="button" className="btn btn-outline" disabled={busy}
+                            onClick={() => void act(async () => { await collectionApi.openRecordFolder(rec.platform, rec.content_id); })}>
+                            打开文件夹
+                          </button>
+                        )}
+                        {rec.stage === "failed" && (
+                          <>
+                            <button type="button" className="btn btn-outline" disabled={busy || !!retry} onClick={() => retryRecord(rec)}>重试</button>
+                            <button type="button" className="btn btn-outline processing-delete" disabled={busy || !!retry} onClick={() => setRecordToDelete(rec)}>删除</button>
+                          </>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 );
               })}
@@ -618,6 +721,15 @@ export default function ProcessingStatusPanel() {
         )}
       </div>
 
+      {recordToDelete && (
+        <ConfirmationDialog
+          title="删除失败记录"
+          message={`删除「${recordToDelete.title ?? recordToDelete.content_id}」的失败记录及其关联的本地 Markdown？此操作无法撤销。`}
+          confirmLabel="确认删除"
+          onCancel={() => setRecordToDelete(null)}
+          onConfirm={() => deleteRecord(recordToDelete)}
+        />
+      )}
       {/* Content modal */}
       {viewRecord && (
         <ContentModal record={viewRecord} onClose={() => setViewRecord(null)} />

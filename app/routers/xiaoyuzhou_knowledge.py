@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from loguru import logger
 from pydantic import BaseModel
+from app.services.collection_jobs import SelectedCollectionItems, item_state, record_collection_result, run_collection_export, select_items
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -96,7 +97,7 @@ class EpisodeInfo(BaseModel):
     pub_date: Optional[str]
 
 
-class BuildRequest(BaseModel):
+class BuildRequest(SelectedCollectionItems):
     session_id: str
     subscription_ids: list[int]
     asr_backend: str = "auto"
@@ -409,15 +410,19 @@ async def _start_build(req: BuildRequest, background_tasks: BackgroundTasks, db:
         "processed_episodes": 0,
         "message": "",
         "logs": [],
+        "item_states": dict.fromkeys(req.item_ids or [], "pending"),
     }
+    if markdown:
+        _build_tasks[task_id]["retry_scope"] = {"source_ids": [sub.id for sub in subs]}
 
     background_tasks.add_task(
-        _run_build,
+        run_collection_export, _build_tasks[task_id], "xiaoyuzhou", _run_build,
         task_id=task_id,
         subs=[_sub_to_dict(s) for s in subs],
         asr_backend=req.asr_backend,
         episode_limit=req.episode_limit,
         markdown=markdown,
+        item_ids=req.item_ids,
     )
 
     return BuildStatus(task_id=task_id, **_build_tasks[task_id])
@@ -443,6 +448,7 @@ async def _run_build(
     episode_limit: int,
     *,
     markdown: bool = False,
+    item_ids: list[str] | None = None,
 ):
     task = _build_tasks[task_id]
     task["status"] = "running"
@@ -471,7 +477,7 @@ async def _run_build(
             rss_url = sub.get("rss_url") or xyz.build_rss_url(sub["podcast_id"])
             try:
                 episodes = await xyz.get_episodes_from_rss(
-                    rss_url, limit=episode_limit, raise_on_error=markdown
+                    rss_url, limit=episode_limit if item_ids is None else 0, raise_on_error=markdown
                 )
                 for ep in episodes:
                     all_episodes.append((ep, sub["title"]))
@@ -481,6 +487,8 @@ async def _run_build(
                 logger.warning(f"[Xiaoyuzhou] 获取集数失败 [{sub['podcast_id']}]: {e}")
                 _log(f"⚠️ 获取「{sub['title']}」集数失败: {str(e)[:60]}")
 
+        if markdown:
+            all_episodes = select_items(all_episodes, item_ids, lambda episode: str(episode[0].get("episode_id") or ""))
         total = len(all_episodes)
         task["total_episodes"] = total
         task["current_step"] = f"共 {total} 集，开始处理"
@@ -493,7 +501,26 @@ async def _run_build(
 
             storage = ContentStorageManager()
             task["current_step"] = "写入 Obsidian Inbox"
-            done, failed = await export_episodes(fetcher, all_episodes, storage.get_export_dir("xiaoyuzhou"), concurrency)
+            processed = 0
+            failures: set[str] = set()
+
+            def report(item_id: str, state: str, message: str) -> None:
+                nonlocal processed
+                item_state(task, item_id, state)
+                _log(message)
+                if state == "failed":
+                    failures.add(item_id)
+                if state != "running":
+                    processed += 1
+                    task["processed_episodes"] = processed
+                    task["progress"] = int(processed / total * 100)
+
+            options = {"report": report} if "retry_scope" in task or item_ids is not None else {}
+            done, failed = await export_episodes(fetcher, all_episodes, storage.get_export_dir("xiaoyuzhou"), concurrency, **options)
+            for episode, _ in all_episodes:
+                item_id = str(episode.get("episode_id") or "")
+                if item_id in failures:
+                    await record_collection_result(task, "xiaoyuzhou", item_id, episode.get("title") or item_id)
             task.update(
                 status="failed" if failed or source_failures else "completed",
                 processed_episodes=done + failed,

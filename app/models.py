@@ -281,6 +281,8 @@ class ContentProcessingRecord(Base):
     platform = Column(String(20), nullable=False, index=True)  # bilibili | youtube | xiaoyuzhou | douyin
     content_id = Column(String(300), nullable=False, index=True)  # bvid / video_id / episode_id / aweme_id
     title = Column(String(500), nullable=True)
+    collection_retry_scope = Column(JSON, nullable=True)
+    md_sha256 = Column(String(64), nullable=True)
 
     stage = Column(String(30), nullable=False, default='pending', index=True)
     # pending → asr_done → correction_done → completed | failed

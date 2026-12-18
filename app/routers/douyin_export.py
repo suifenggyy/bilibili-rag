@@ -22,15 +22,16 @@ import zipfile
 from datetime import datetime
 from typing import Optional, List
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
+from app.services.collection_jobs import SelectedCollectionItems, item_state, record_collection_result, run_collection_export, select_items
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.config import settings
+from app.routers.knowledge_pipeline import require_local_workspace
 from app.database import get_db, get_db_context
 from app.models import DouyinSession, DouyinCreator
 from app.services.content_summary import append_summary_section
@@ -138,7 +139,7 @@ async def douyin_delete_session(session_id: str, db: AsyncSession = Depends(get_
         logger.info("[DouyinExport] 会话已删除, session_id={}", session_id)
 
 
-class DouyinExportRequest(BaseModel):
+class DouyinExportRequest(SelectedCollectionItems):
     """抖音导出请求"""
     refresh_collection_cache: bool = Field(
         default=False, description="忽略收藏列表 DB 缓存，重新完整拉取并更新缓存",
@@ -161,9 +162,9 @@ class DouyinExportRequest(BaseModel):
         default="auto",
         description="ASR 后端：auto | dashscope | ollama | whisper",
     )
-    ollama_url: str = Field(default="http://localhost:11434")
-    ollama_model: str = Field(default="whisper")
-    ollama_language: str = Field(default="zh")
+    ollama_url: str | None = None
+    ollama_model: str | None = None
+    ollama_language: str | None = None
 
 
 class DouyinExportStatus(BaseModel):
@@ -262,6 +263,7 @@ async def _run_douyin_export(job_id: str, req: DouyinExportRequest):
     douyin = DouyinService(cookie=req.cookie)
     asr = _build_asr_service(req)
     storage_manager = ContentStorageManager()
+    task["inbox_root"] = str(storage_manager.get_inbox_dir())
     fetcher = DouyinContentFetcher(
         asr_service=asr,
         storage_manager=storage_manager,
@@ -286,7 +288,9 @@ async def _run_douyin_export(job_id: str, req: DouyinExportRequest):
         all_videos = await douyin.get_all_collection_videos(
             after_date=after_date, refresh_cache=req.refresh_collection_cache,
         )
-        if req.limit > 0:
+        if req.item_ids is not None:
+            all_videos = select_items(all_videos, req.item_ids, lambda item: str(item.get("aweme_id") or item.get("id") or ""))
+        elif req.limit > 0:
             all_videos = all_videos[:req.limit]
 
         total = len(all_videos)
@@ -311,10 +315,11 @@ async def _run_douyin_export(job_id: str, req: DouyinExportRequest):
         async def _process_video(idx: int, raw_video: dict) -> None:
             nonlocal file_count, done_count
             video_info = DouyinService.parse_video_info(raw_video)
-            aweme_id = video_info["aweme_id"]
+            aweme_id = str(video_info["aweme_id"])
             title = video_info["title"]
 
             task["current_video"] = title
+            item_state(task, aweme_id, "running")
 
             # Skip only if DB marks as completed AND file already exists WITH comments (if cookie available)
             async with get_db_context() as db:
@@ -330,6 +335,7 @@ async def _run_douyin_export(job_id: str, req: DouyinExportRequest):
                         task["output_files"].append(str(md_path))
                         task["file_count"] = file_count
                         _log(f"⏭ 已完成，跳过：{title[:40]}")
+                        item_state(task, aweme_id, "completed")
                         done_count += 1
                         task["processed_videos"] = done_count
                         task["progress"] = int(done_count / total * 95)
@@ -352,6 +358,7 @@ async def _run_douyin_export(job_id: str, req: DouyinExportRequest):
                         file_count += 1
                         task["output_files"].append(str(md_path))
                         task["file_count"] = file_count
+                        item_state(task, aweme_id, "completed")
                         done_count += 1
                         task["processed_videos"] = done_count
                         task["progress"] = int(done_count / total * 95)
@@ -375,6 +382,7 @@ async def _run_douyin_export(job_id: str, req: DouyinExportRequest):
                     f.write(md_content)
                 file_count += 1
                 task["output_files"].append(str(md_path))
+                item_state(task, aweme_id, "completed")
                 try:
                     async with get_db_context() as db:
                         r = await _proc_svc.get_or_create(db, "douyin", aweme_id, title)
@@ -383,11 +391,13 @@ async def _run_douyin_export(job_id: str, req: DouyinExportRequest):
                             await _proc_svc.mark_correction_done(db, r, vc.content or "")
                         if vc.summary_block:
                             await _proc_svc.mark_summary_done(db, r, vc.summary_block)
-                        await _proc_svc.mark_completed(db, r)
+                        await _proc_svc.mark_completed(db, r, md_path=str(md_path.resolve()))
                         await db.commit()
                 except Exception as _e:
                     logger.warning(f"[DouyinExport] 处理状态记录失败（非关键）[{aweme_id}]: {_e}")
             except Exception as e:
+                item_state(task, aweme_id, "failed")
+                await record_collection_result(task, "douyin", aweme_id, title)
                 _log(f"❌ 失败：{title[:40]} — {str(e)[:80]}")
                 logger.error(f"[DouyinExport] ❌ {aweme_id}: {e}")
 
@@ -397,7 +407,18 @@ async def _run_douyin_export(job_id: str, req: DouyinExportRequest):
             task["processed_videos"] = done_count
             task["progress"] = int(done_count / total * 95)
 
-        await asyncio.gather(*[_process_video(i, v) for i, v in enumerate(all_videos)])
+        results = await asyncio.gather(
+            *[_process_video(i, v) for i, v in enumerate(all_videos)], return_exceptions=True,
+        )
+        for raw_video, result in zip(all_videos, results):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, BaseException):
+                item_id = str(raw_video.get("aweme_id") or raw_video.get("id") or "")
+                item_state(task, item_id, "failed")
+                await record_collection_result(task, "douyin", item_id, raw_video.get("desc") or item_id)
+                _log(f"❌ 条目 {item_id} 处理失败：{type(result).__name__}")
+                logger.opt(exception=result).error("[DouyinExport] 条目 {} 处理失败", item_id)
 
         task.update({
             "status": "completed",
@@ -426,13 +447,17 @@ async def _run_douyin_export(job_id: str, req: DouyinExportRequest):
 # ==================== 路由 ====================
 
 @router.post("/start")
-async def start_douyin_export(req: DouyinExportRequest, background_tasks: BackgroundTasks):
+async def start_douyin_export(req: DouyinExportRequest, background_tasks: BackgroundTasks, request: Request):
     """
     启动抖音收藏夹导出任务（后台异步执行）
 
     无需 B站会话，通过请求体传入抖音 Cookie。
     返回 job_id，通过 GET /douyin-export/status/{job_id} 轮询进度。
     """
+    uses_workspace_cookie = not req.cookie.strip()
+    if uses_workspace_cookie:
+        require_local_workspace(request)
+        req = req.model_copy(update={"cookie": settings.douyin_cookie})
     if not req.cookie.strip():
         raise HTTPException(status_code=400, detail="Cookie 不能为空")
 
@@ -457,16 +482,18 @@ async def start_douyin_export(req: DouyinExportRequest, background_tasks: Backgr
     backend = resolve_asr_backend(req.asr_backend)
     if backend == "ollama":
         from app.services.asr_local import OllamaASRService
-        asr_check = OllamaASRService(base_url=req.ollama_url, model=req.ollama_model)
+        ollama_url = req.ollama_url or settings.ollama_base_url
+        ollama_model = req.ollama_model or settings.ollama_asr_model
+        asr_check = OllamaASRService(base_url=ollama_url, model=ollama_model)
         if not asr_check.check_ollama_available():
             raise HTTPException(
                 status_code=503,
-                detail=f"无法连接到 Ollama 服务（{req.ollama_url}），请确认 Ollama 已启动",
+                detail="无法连接到配置的 Ollama 服务，请确认 Ollama 已启动",
             )
         if not asr_check.check_model_available():
             raise HTTPException(
                 status_code=503,
-                detail=f"Ollama 中未找到模型 '{req.ollama_model}'，请先运行：ollama pull {req.ollama_model}",
+                detail=f"Ollama 中未找到模型 '{ollama_model}'",
             )
 
     job_id = str(uuid.uuid4())
@@ -481,11 +508,13 @@ async def start_douyin_export(req: DouyinExportRequest, background_tasks: Backgr
         "file_count": 0,
         "output_files": [],
         "logs": [],
+        "item_states": dict.fromkeys(req.item_ids or [], "pending"),
+        "retry_scope": {"use_saved_session": not uses_workspace_cookie},
         "created_at": datetime.now().isoformat(),
         "completed_at": None,
     }
 
-    background_tasks.add_task(_run_douyin_export, job_id, req)
+    background_tasks.add_task(run_collection_export, douyin_export_tasks[job_id], "douyin", _run_douyin_export, job_id, req)
     logger.info(
         f"[DouyinExport] 任务已创建: job_id={job_id}, "
         f"limit={req.limit}, backend={req.asr_backend}"
@@ -518,7 +547,7 @@ async def download_douyin_export(job_id: str):
 
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        inbox_root = str(storage_manager.get_inbox_dir())
+        inbox_root = task["inbox_root"]
         for abs_path in output_files:
             arc_name = os.path.relpath(abs_path, inbox_root)
             zf.write(abs_path, arc_name)

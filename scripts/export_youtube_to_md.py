@@ -54,13 +54,12 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
 from dotenv import load_dotenv
-load_dotenv(ROOT_DIR / ".env")
 
 from loguru import logger
 from app.services.content_storage import ContentStorageManager
@@ -201,6 +200,8 @@ async def export_videos(
     videos: list[dict],
     output_dir: Path,
     concurrency: int = 2,
+    *,
+    report: Callable[[str, str, str], None] | None = None,
 ) -> tuple[int, int]:
     """批量并发导出视频到 Markdown 文件"""
     from app.services.processing_status import ProcessingStatusService
@@ -233,6 +234,8 @@ async def export_videos(
             proc_rec = None
 
         if already_exported:
+            if report:
+                report(video_id, "completed", f"已收录，跳过：{title}")
             print(f"  [{i:3d}/{total}] ⏭️  已导出，跳过：{title[:50]}")
             async with counter_lock:
                 success_count += 1
@@ -246,12 +249,16 @@ async def export_videos(
             print(f"  [{i:3d}/{total}] 🔊 处理中：{title[:50]}", flush=True)
 
         try:
+            if report:
+                report(video_id, "running", f"正在转写：{title}")
             async with sem:
                 vc = await fetcher.fetch_content(video_info)
 
             md_content = _build_markdown(vc, vc.content_source)
             md_path.parent.mkdir(parents=True, exist_ok=True)
             md_path.write_text(md_content, encoding="utf-8")
+            if report:
+                report(video_id, "completed", f"已写入 Inbox：{title}")
             abs_md_path = str(md_path.resolve())
 
             status = "ASR ✅" if vc.content_source == "asr" else "仅基本信息 ⚠️"
@@ -276,6 +283,8 @@ async def export_videos(
                 success_count += 1
 
         except Exception as e:
+            if report:
+                report(video_id, "failed", f"收录失败：{title}")
             logger.error(f"处理视频失败 [{video_id}]: {e}")
             print(f"       ❌ 失败: {e}")
             try:
@@ -293,6 +302,7 @@ async def export_videos(
 
 
 async def main():
+    load_dotenv(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser(
         description="YouTube ASR 转写 → Markdown 导出工具",
         formatter_class=argparse.RawDescriptionHelpFormatter,

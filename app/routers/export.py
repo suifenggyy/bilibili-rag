@@ -17,6 +17,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import BaseModel
+from app.services.collection_jobs import SelectedCollectionItems, item_state, record_collection_result, run_collection_export, select_items
 
 from app.config import settings
 from app.routers.auth import get_session
@@ -32,13 +33,13 @@ export_tasks: dict[str, dict] = {}
 
 # ==================== 请求 / 响应模型 ====================
 
-class ExportRequest(BaseModel):
+class ExportRequest(SelectedCollectionItems):
     """导出请求"""
     folder_ids: List[int]
     asr_backend: str = "auto"          # auto | dashscope | ollama | whisper
-    ollama_url: str = "http://localhost:11434"
-    ollama_model: str = "whisper"
-    ollama_language: str = "zh"
+    ollama_url: str | None = None
+    ollama_model: str | None = None
+    ollama_language: str | None = None
 
 
 class ExportStatus(BaseModel):
@@ -144,6 +145,7 @@ async def _run_export(job_id: str, req: ExportRequest, cookies: dict):
     )
     asr = _build_asr_service(req)
     storage_manager = ContentStorageManager()
+    task["inbox_root"] = str(storage_manager.get_inbox_dir())
     fetcher = ContentFetcher(bili, asr, storage_manager=storage_manager)
 
     try:
@@ -169,6 +171,7 @@ async def _run_export(job_id: str, req: ExportRequest, cookies: dict):
             except Exception as e:
                 logger.warning(f"[Export] 获取收藏夹 {folder_id} 失败: {e}")
 
+        all_videos = select_items(all_videos, req.item_ids, lambda item: item[0].get("bvid") or item[0].get("bv_id"))
         total = len(all_videos)
         task["total_videos"] = total
         task["message"] = f"共 {total} 个视频，开始转写..."
@@ -191,12 +194,16 @@ async def _run_export(job_id: str, req: ExportRequest, cookies: dict):
             task["current_video"] = title
             task["processed_videos"] = idx
             task["progress"] = int(idx / total * 95)
+            item_state(task, bvid, "running")
+            _append_log(task, f"[{idx+1}/{total}] 处理中：{title[:50]}")
 
             md_path = storage_manager.build_markdown_path("bilibili", title, bvid)
 
             if md_path.exists():
                 file_count += 1
                 task["output_files"].append(str(md_path))
+                item_state(task, bvid, "completed")
+                await record_collection_result(task, "bilibili", bvid, title, md_path=str(md_path.resolve()))
                 _append_log(task, f"[{idx+1}/{total}] ⏭️ 跳过（已存在）：{title[:40]}")
                 continue
 
@@ -218,9 +225,13 @@ async def _run_export(job_id: str, req: ExportRequest, cookies: dict):
                     f.write(md_content)
                 file_count += 1
                 task["output_files"].append(str(md_path))
+                item_state(task, bvid, "completed")
+                await record_collection_result(task, "bilibili", bvid, title, md_path=str(md_path.resolve()))
                 _append_log(task, f"[{idx+1}/{total}] ✅ {title[:40]} ({source})")
                 logger.info(f"[Export] [{idx+1}/{total}] ✅ {title[:40]} ({source})")
             except Exception as e:
+                item_state(task, bvid, "failed")
+                await record_collection_result(task, "bilibili", bvid, title)
                 _append_log(task, f"[{idx+1}/{total}] ❌ {bvid}: {e}")
                 logger.error(f"[Export] [{idx+1}/{total}] ❌ {bvid}: {e}")
 
@@ -271,16 +282,18 @@ async def start_export(
     backend = resolve_asr_backend(req.asr_backend)
     if backend == "ollama":
         from app.services.asr_local import OllamaASRService
-        asr_check = OllamaASRService(base_url=req.ollama_url, model=req.ollama_model)
+        ollama_url = req.ollama_url or settings.ollama_base_url
+        ollama_model = req.ollama_model or settings.ollama_asr_model
+        asr_check = OllamaASRService(base_url=ollama_url, model=ollama_model)
         if not asr_check.check_ollama_available():
             raise HTTPException(
                 status_code=503,
-                detail=f"无法连接到 Ollama 服务（{req.ollama_url}），请确认 Ollama 已启动"
+                detail="无法连接到配置的 Ollama 服务，请确认 Ollama 已启动"
             )
         if not asr_check.check_model_available():
             raise HTTPException(
                 status_code=503,
-                detail=f"Ollama 中未找到模型 '{req.ollama_model}'，请先运行：ollama pull {req.ollama_model}"
+                detail=f"Ollama 中未找到模型 '{ollama_model}'"
             )
 
     job_id = str(uuid.uuid4())
@@ -297,11 +310,13 @@ async def start_export(
         "file_count": 0,
         "output_files": [],
         "logs": [],
+        "item_states": dict.fromkeys(req.item_ids or [], "pending"),
+        "retry_scope": {"source_ids": req.folder_ids},
         "created_at": datetime.now().isoformat(),
         "completed_at": None,
     }
 
-    background_tasks.add_task(_run_export, job_id, req, cookies)
+    background_tasks.add_task(run_collection_export, export_tasks[job_id], "bilibili", _run_export, job_id, req, cookies)
     logger.info(f"[Export] 任务已创建: job_id={job_id}, folders={req.folder_ids}, backend={req.asr_backend}")
 
     return {"job_id": job_id, "message": "导出任务已启动"}
@@ -336,7 +351,7 @@ async def download_export(job_id: str):
     # 打包为 ZIP 并流式返回
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        inbox_root = str(storage_manager.get_inbox_dir())
+        inbox_root = task["inbox_root"]
         for abs_path in output_files:
             arc_name = os.path.relpath(abs_path, inbox_root)
             zf.write(abs_path, arc_name)

@@ -41,6 +41,7 @@ class ContentProcessingRecordOut(BaseModel):
     has_asr_raw: bool
     has_corrected: bool
     has_summary: bool
+    has_markdown: bool
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 
@@ -56,6 +57,7 @@ class ContentProcessingRecordOut(BaseModel):
             has_asr_raw=bool(rec.asr_raw_text),
             has_corrected=bool(rec.corrected_text),
             has_summary=bool(rec.summary_block),
+            has_markdown=bool(rec.md_path),
             created_at=rec.created_at.isoformat() if rec.created_at else None,
             updated_at=rec.updated_at.isoformat() if rec.updated_at else None,
         )

@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from loguru import logger
 from pydantic import BaseModel
+from app.services.collection_jobs import SelectedCollectionItems, item_state, record_collection_result, run_collection_export, select_items
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -65,7 +66,7 @@ class YouTubeSourceInfo(BaseModel):
     created_at: datetime
 
 
-class BuildRequest(BaseModel):
+class BuildRequest(SelectedCollectionItems):
     session_id: str
     source_ids: list[int]
     asr_backend: str = "auto"
@@ -314,19 +315,23 @@ async def _start_build(req: BuildRequest, background_tasks: BackgroundTasks, db:
         "processed_videos": 0,
         "message": "",
         "logs": [],
+        "item_states": dict.fromkeys(req.item_ids or [], "pending"),
     }
+    if markdown:
+        _build_tasks[task_id]["retry_scope"] = {"source_ids": [source.id for source in sources]}
 
     # 保存 Cookie 到临时文件供 yt-dlp 使用
     cookie_file = await _save_cookie_file(req.session_id, db)
 
     background_tasks.add_task(
-        _run_build,
+        run_collection_export, _build_tasks[task_id], "youtube", _run_build,
         task_id=task_id,
         sources=[_source_to_dict(s) for s in sources],
         asr_backend=req.asr_backend,
         cookie_file=cookie_file,
         limit_per_source=req.limit_per_source,
         markdown=markdown,
+        item_ids=req.item_ids,
     )
 
     return BuildStatus(task_id=task_id, **_build_tasks[task_id])
@@ -353,6 +358,7 @@ async def _run_build(
     limit_per_source: int,
     *,
     markdown: bool = False,
+    item_ids: list[str] | None = None,
 ):
     """后台知识库构建任务"""
     task = _build_tasks[task_id]
@@ -394,7 +400,7 @@ async def _run_build(
                     videos = await yt_service.extract_playlist_videos(
                         source_url, after_date=after_date, raise_on_error=markdown
                     )
-                    if limit_per_source > 0:
+                    if item_ids is None and limit_per_source > 0:
                         videos = videos[:limit_per_source]
                     all_videos.extend(videos)
             except Exception as e:
@@ -402,6 +408,8 @@ async def _run_build(
                 logger.warning(f"[YouTube] 来源 {source_url} 提取失败: {e}")
                 _log(f"⚠️ 来源 {source_url[:50]} 提取失败: {str(e)[:60]}")
 
+        if markdown:
+            all_videos = select_items(all_videos, item_ids, lambda video: str(video.get("video_id") or ""))
         total = len(all_videos)
         task["total_videos"] = total
         task["current_step"] = f"共 {total} 个视频，开始处理"
@@ -414,7 +422,26 @@ async def _run_build(
 
             storage = ContentStorageManager()
             task["current_step"] = "写入 Obsidian Inbox"
-            done, failed = await export_videos(fetcher, all_videos, storage.get_export_dir("youtube"), concurrency)
+            processed = 0
+            failures: set[str] = set()
+
+            def report(item_id: str, state: str, message: str) -> None:
+                nonlocal processed
+                item_state(task, item_id, state)
+                _log(message)
+                if state == "failed":
+                    failures.add(item_id)
+                if state != "running":
+                    processed += 1
+                    task["processed_videos"] = processed
+                    task["progress"] = int(processed / total * 100)
+
+            options = {"report": report} if "retry_scope" in task or item_ids is not None else {}
+            done, failed = await export_videos(fetcher, all_videos, storage.get_export_dir("youtube"), concurrency, **options)
+            for video in all_videos:
+                item_id = str(video.get("video_id") or "")
+                if item_id in failures:
+                    await record_collection_result(task, "youtube", item_id, video.get("title") or item_id)
             task.update(
                 status="failed" if failed or source_failures else "completed",
                 processed_videos=done + failed,

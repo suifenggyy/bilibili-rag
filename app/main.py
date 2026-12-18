@@ -4,15 +4,18 @@ Bilibili RAG 知识库系统
 主应用入口
 """
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 import sys
 
-from app.config import settings, ensure_directories
+from app.config import settings, ensure_directories, use_settings
 from app.database import init_db
 from app.routers import auth, favorites, knowledge, chat, export, douyin_export, instapaper_export
 from app.routers import youtube_knowledge, xiaoyuzhou_knowledge, content_retry, knowledge_pipeline
+from app.routers import collection, workspace_settings
+from app.services.workspace_settings import WorkspaceSettings
 from fastapi.routing import APIRouter
 
 
@@ -72,16 +75,6 @@ app = FastAPI(
 )
 
 
-# CORS 中间件
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # 生产环境应该限制
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
 # 注册路由
 app.include_router(auth.router)
 app.include_router(favorites.router)
@@ -94,14 +87,61 @@ app.include_router(youtube_knowledge.router)
 app.include_router(xiaoyuzhou_knowledge.router)
 app.include_router(content_retry.router)
 app.include_router(knowledge_pipeline.router)
+app.include_router(workspace_settings.router)
+app.include_router(collection.router)
+
+
+_LIVE_SETTINGS_ROUTES = {
+    ("POST", "/export/start"),
+    ("POST", "/douyin-export/start"),
+    ("POST", "/douyin-export/creators/sync"),
+    ("POST", "/instapaper-export/start"),
+    ("POST", "/instapaper-export/folders"),
+    ("POST", "/youtube/export"),
+    ("POST", "/xiaoyuzhou/export"),
+    ("POST", "/api/knowledge-pipeline/run"),
+    ("GET", "/api/settings/prefill"),
+}
+
+
+@app.middleware("http")
+async def apply_workspace_settings(request: Request, call_next):
+    path = request.url.path.rstrip("/")
+    collection_action = path.startswith("/api/collection/") and (
+        (request.method == "POST" and path.endswith(("/candidates", "/open", "/records/retry")))
+        or (request.method == "DELETE" and path.endswith("/records"))
+    )
+    if (request.method, path) not in _LIVE_SETTINGS_ROUTES and not collection_action:
+        return await call_next(request)
+    try:
+        snapshot = WorkspaceSettings().snapshot()
+    except (OSError, ValueError):
+        logger.warning("无法加载工作台配置，未启动任务")
+        return JSONResponse({"detail": "无法加载 .env，请检查配置"}, status_code=503)
+    with use_settings(snapshot):
+        return await call_next(request)
+
+
+# 让配置加载失败的响应也带有 CORS 响应头。
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # 生产环境应该限制
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # ---- 配置预填充接口 ----
-_settings_router = APIRouter(prefix="/api/settings", tags=["settings"])
+_settings_router = APIRouter(
+    prefix="/api/settings", tags=["settings"],
+    dependencies=[Depends(knowledge_pipeline.require_local_workspace)],
+)
 
 @_settings_router.get("/prefill")
-async def get_prefill():
-    """返回 .env 中已配置的可预填充值（不含完整密钥，仅供表单默认值）"""
+async def get_prefill(response: Response):
+    """返回本机收录表单所需的预填充值。"""
+    response.headers["Cache-Control"] = "no-store"
     return {
         "douyin_cookie": settings.douyin_cookie or "",
         "instapaper_consumer_key": settings.instapaper_consumer_key or "",

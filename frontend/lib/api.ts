@@ -112,7 +112,8 @@ export interface OrganizePreviewResponse {
 
 export interface ExportRequest {
     folder_ids: number[];
-    asr_backend: "auto" | "dashscope" | "ollama" | "whisper";
+    item_ids?: string[];
+    asr_backend?: "auto" | "dashscope" | "ollama" | "whisper";
     ollama_url?: string;
     ollama_model?: string;
     ollama_language?: string;
@@ -254,9 +255,9 @@ export interface DouyinSessionResponse {
 
 export interface DouyinExportRequest {
     cookie: string;
-    evil0ctal_url?: string;
+    item_ids?: string[];
     limit?: number;
-    asr_backend: "auto" | "dashscope" | "ollama" | "whisper";
+    asr_backend?: "auto" | "dashscope" | "ollama" | "whisper";
     ollama_url?: string;
     ollama_model?: string;
     ollama_language?: string;
@@ -327,6 +328,7 @@ export interface InstapaperCredentials {
 }
 
 export interface InstapaperExportRequest {
+    item_ids?: string[];
     consumer_key: string;
     consumer_secret: string;
     email: string;
@@ -353,7 +355,8 @@ export const instapaperExportApi = {
     // 获取文件夹列表
     getFolders: (consumerKey: string, consumerSecret: string, email: string, password: string) =>
         request<{ folders: InstapaperFolder[] }>(
-            `/instapaper-export/folders?consumer_key=${encodeURIComponent(consumerKey)}&consumer_secret=${encodeURIComponent(consumerSecret)}&email=${encodeURIComponent(email)}&password=${encodeURIComponent(password)}`
+            "/instapaper-export/folders",
+            { method: "POST", body: JSON.stringify({ consumer_key: consumerKey, consumer_secret: consumerSecret, email, password }) }
         ),
 
     // 启动导出任务
@@ -462,7 +465,7 @@ export const youtubeApi = {
             `/youtube/sources/${sourceId}/videos?session_id=${sessionId}`
         ),
 
-    exportMarkdown: (sessionId: string, sourceIds: number[], asrBackend = "auto", limitPerSource = 0) =>
+    exportMarkdown: (sessionId: string, sourceIds: number[], asrBackend = "auto", limitPerSource = 0, itemIds?: string[]) =>
         request<YoutubeBuildStatus>("/youtube/export", {
             method: "POST",
             body: JSON.stringify({
@@ -470,6 +473,7 @@ export const youtubeApi = {
                 source_ids: sourceIds,
                 asr_backend: asrBackend,
                 limit_per_source: limitPerSource,
+                item_ids: itemIds,
             }),
         }),
 
@@ -564,7 +568,7 @@ export const xiaoyuzhouApi = {
             `/xiaoyuzhou/subscriptions/${subId}/episodes?session_id=${sessionId}&limit=${limit}`
         ),
 
-    exportMarkdown: (sessionId: string, subscriptionIds: number[], asrBackend = "auto", episodeLimit = 10) =>
+    exportMarkdown: (sessionId: string, subscriptionIds: number[], asrBackend = "auto", episodeLimit = 10, itemIds?: string[]) =>
         request<XiaoyuzhouBuildStatus>("/xiaoyuzhou/export", {
             method: "POST",
             body: JSON.stringify({
@@ -572,6 +576,7 @@ export const xiaoyuzhouApi = {
                 subscription_ids: subscriptionIds,
                 asr_backend: asrBackend,
                 episode_limit: episodeLimit,
+                item_ids: itemIds,
             }),
         }),
 
@@ -613,7 +618,7 @@ export const douyinCreatorApi = {
 // ==================== 内容处理状态 ====================
 
 export type ProcessingStage = "pending" | "asr_done" | "correction_done" | "completed" | "failed";
-export type Platform = "bilibili" | "youtube" | "xiaoyuzhou" | "douyin";
+export type Platform = CollectionPlatform;
 
 export interface ProcessingRecord {
     platform: Platform;
@@ -625,6 +630,7 @@ export interface ProcessingRecord {
     has_asr_raw: boolean;
     has_corrected: boolean;
     has_summary: boolean;
+    has_markdown: boolean;
     created_at: string | null;
     updated_at: string | null;
 }
@@ -665,6 +671,122 @@ export const processingApi = {
 
 };
 
+export type CollectionPlatform = "bilibili" | "douyin" | "instapaper" | "youtube" | "xiaoyuzhou";
+export type CollectionItemStatus = "pending" | "running" | "completed" | "failed";
+export interface CollectionCandidate {
+    id: string;
+    title: string;
+    status: CollectionItemStatus;
+}
+export interface CollectionScope {
+    session_id?: string;
+    source_ids?: number[];
+    folders?: string[];
+    cookie?: string;
+    consumer_key?: string;
+    consumer_secret?: string;
+    email?: string;
+    password?: string;
+}
+export interface CollectionUpdate {
+    status: CollectionItemStatus;
+    progress: number;
+    message: string;
+    logs: string[];
+    item_states: Record<string, CollectionItemStatus>;
+}
+type CollectionRefreshEvent =
+    | { type: "log" | "error"; message: string }
+    | { type: "result"; message: string; items: CollectionCandidate[] };
+
+async function refreshCollectionCandidates(
+    platform: CollectionPlatform, scope: CollectionScope, onLog: (message: string) => void,
+): Promise<CollectionCandidate[]> {
+    const response = await fetch(`${API_BASE_URL}/api/collection/${platform}/candidates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+        body: JSON.stringify(scope),
+    });
+    if (!response.ok) {
+        const error = await response.json().catch(() => null);
+        throw new Error(typeof error?.detail === "string" && response.status < 500
+            ? error.detail : `无法刷新收录列表（${response.status}）`);
+    }
+    if (!response.headers.get("content-type")?.startsWith("application/x-ndjson")) {
+        const items: CollectionCandidate[] = await response.json();
+        if (!Array.isArray(items)) throw new Error("刷新响应格式不正确");
+        onLog(`刷新完成，共 ${items.length} 条。当前后端未提供实时日志。`);
+        return items;
+    }
+    if (!response.body) throw new Error("未收到刷新日志");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let remaining = "";
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) throw new Error("刷新连接已结束，但未收到完整列表");
+            remaining += value;
+            const lines = remaining.split("\n");
+            remaining = lines.pop() ?? "";
+            for (const line of lines) {
+                if (!line.trim()) continue;
+                let event: CollectionRefreshEvent;
+                try {
+                    event = JSON.parse(line);
+                } catch {
+                    throw new Error("刷新日志格式不正确");
+                }
+                if (!event || typeof event.message !== "string") throw new Error("刷新日志格式不正确");
+                if (event.type === "error") throw new Error(event.message);
+                if (event.type !== "log" && (event.type !== "result" || !Array.isArray(event.items))) {
+                    throw new Error("刷新日志格式不正确");
+                }
+                onLog(event.message);
+                if (event.type === "result") return event.items;
+            }
+        }
+    } finally {
+        void reader.cancel().catch(() => {});
+        reader.releaseLock();
+    }
+}
+
+function collectionEventsUrl(platform: CollectionPlatform, jobId: string) {
+    return `${API_BASE_URL}/api/collection/${platform}/jobs/${encodeURIComponent(jobId)}/events`;
+}
+
+async function collectionRecordAction(
+    path: string, method: "POST" | "DELETE", body?: { content_id: string; session_id?: string },
+) {
+    const response = await fetch(`${API_BASE_URL}/api/collection/${path}`, {
+        method,
+        ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    });
+    if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        throw new Error(typeof result?.detail === "string" ? result.detail : `收录记录操作失败（${response.status}）`);
+    }
+    return response;
+}
+
+export const collectionApi = {
+    candidates: refreshCollectionCandidates,
+    events: (platform: CollectionPlatform, jobId: string) => new EventSource(collectionEventsUrl(platform, jobId)),
+    openInbox: () => collectionRecordAction("inbox/open", "POST"),
+    openRecordFolder: (platform: CollectionPlatform, contentId: string) =>
+        collectionRecordAction(`${platform}/records/open`, "POST", { content_id: contentId }),
+    deleteFailedRecord: (platform: CollectionPlatform, contentId: string) =>
+        collectionRecordAction(`${platform}/records`, "DELETE", { content_id: contentId }),
+    retryFailedRecord: async (platform: CollectionPlatform, contentId: string, sessionId: string): Promise<{ job_id: string }> =>
+        (await collectionRecordAction(`${platform}/records/retry`, "POST", { content_id: contentId, session_id: sessionId })).json(),
+    jobAvailable: async (platform: CollectionPlatform, jobId: string) => {
+        const response = await fetch(collectionEventsUrl(platform, jobId), { method: "HEAD", cache: "no-store" });
+        if (response.status === 404) return false;
+        if (!response.ok) throw new Error("无法确认任务状态");
+        return true;
+    },
+};
+
 export interface KnowledgePipelineRun {
     status: "idle" | "running" | "finished" | "failed";
     total: number | null;
@@ -687,7 +809,33 @@ export interface PrefillConfig {
     instapaper_password: string;
 }
 
+export interface WorkspaceEnvItem {
+    key: string;
+    group: string;
+    description: string;
+    value: string | null;
+    sensitive: boolean;
+    configured: boolean;
+    stored: boolean;
+    overridden: boolean;
+    restart_required: boolean;
+}
+
+export interface WorkspaceEnv {
+    version: string;
+    items: WorkspaceEnvItem[];
+}
+
 export const settingsApi = {
+    getEnv: () => request<WorkspaceEnv>("/api/settings/env", { cache: "no-store" }),
+    saveEnv: (version: string, changes: Record<string, string | null>) =>
+        request<WorkspaceEnv>("/api/settings/env", { method: "PUT", body: JSON.stringify({ version, changes }) }),
+    reveal: (key: string) =>
+        request<{ value: string | null }>("/api/settings/env/reveal", { method: "POST", body: JSON.stringify({ key }) }),
+    revealYoutubeCookie: (sessionId: string) =>
+        request<{ value: string | null }>("/api/settings/youtube-cookie/reveal", {
+            method: "POST", body: JSON.stringify({ session_id: sessionId }),
+        }),
     getPrefill: () => request<PrefillConfig>("/api/settings/prefill"),
 };
 

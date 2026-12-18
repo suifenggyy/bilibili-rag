@@ -57,12 +57,22 @@ class ASRService:
         self.local_models: list[str] = [m.strip() for m in _raw_local.split(",") if m.strip()]
         self.local_model = self.local_models[0] if self.local_models else self.model
 
-    def _configure(self) -> None:
+    _sdk_lock = threading.Lock()
+
+    def _require_api_key(self) -> None:
         if not self.api_key:
             raise ValueError("未配置 DASHSCOPE API Key")
-        dashscope.api_key = self.api_key
-        if self.base_url:
-            dashscope.base_http_api_url = self.base_url
+
+    def _sdk_call(self, function, *args, **kwargs):
+        # Some SDK operations, including batch polling and OSS upload, read global settings.
+        with ASRService._sdk_lock:
+            previous = dashscope.api_key, dashscope.base_http_api_url
+            dashscope.api_key = self.api_key
+            dashscope.base_http_api_url = self.base_url or previous[1]
+            try:
+                return function(*args, **kwargs)
+            finally:
+                dashscope.api_key, dashscope.base_http_api_url = previous
 
     def _get_output_value(self, output: Any, key: str, default=None):
         if isinstance(output, dict):
@@ -224,7 +234,7 @@ class ASRService:
 
     def _recognize_local_file(self, file_path: str, title: Optional[str] = None) -> Optional[str]:
         """使用 Recognition 直传本地音频，支持多模型自动 fallback"""
-        self._configure()
+        self._require_api_key()
         if not os.path.exists(file_path):
             logger.warning(f"ASR 本地文件不存在: {file_path}")
             return None
@@ -250,7 +260,7 @@ class ASRService:
                 with ASRService._recognition_lock:
                     if self._skip_unavailable_model(model):
                         continue
-                    result = recognizer.call(input_path)
+                    result = self._sdk_call(recognizer.call, input_path)
                     status_code = getattr(result, "status_code", None)
                     if isinstance(status_code, int) and status_code != HTTPStatus.OK:
                         self._log_asr_errors(model, "Recognition", result)
@@ -320,9 +330,7 @@ class ASRService:
         return text
 
     def _build_api_url(self, *parts: str) -> str:
-        base_url = self.base_url or getattr(dashscope, "base_http_api_url", None)
-        if not base_url:
-            base_url = "https://dashscope.aliyuncs.com/api/v1"
+        base_url = self.base_url or "https://dashscope.aliyuncs.com/api/v1"
         return join_url(base_url, *parts)
 
     @staticmethod
@@ -389,7 +397,7 @@ class ASRService:
         return data if isinstance(data, dict) else None
 
     def _transcribe_sync_restful(self, audio_url: str, model: str, title: Optional[str] = None) -> Optional[str]:
-        self._configure()
+        self._require_api_key()
         if self._skip_unavailable_model(model):
             return None
         task_id = self._submit_transcription_task_restful(audio_url, model)
@@ -448,7 +456,7 @@ class ASRService:
         return None
 
     def _transcribe_sync(self, audio_url: str, title: Optional[str] = None) -> Optional[str]:
-        self._configure()
+        self._require_api_key()
         for model in self.models:
             result = self._try_transcribe_with_model(audio_url, model, title)
             if result:
@@ -467,7 +475,8 @@ class ASRService:
         kwargs = self._transcription_parameters(model)
 
         try:
-            resp = Transcription.async_call(
+            resp = self._sdk_call(
+                Transcription.async_call,
                 model=model,
                 file_urls=[audio_url],
                 **kwargs,
@@ -497,7 +506,7 @@ class ASRService:
                 logger.warning(f"[ASR] 模型 {model} 任务超时")
                 return None
             time.sleep(1.5)
-            resp = Transcription.fetch(task=task_id)
+            resp = self._sdk_call(Transcription.fetch, task=task_id)
             output = getattr(resp, "output", None)
 
         status_code = getattr(resp, "status_code", None)
@@ -534,13 +543,14 @@ class ASRService:
 
     def _upload_temp_file(self, file_path: str, model: Optional[str] = None) -> Optional[str]:
         """上传本地文件到 DashScope 临时 OSS，返回 oss:// URL"""
-        self._configure()
+        self._require_api_key()
         if not os.path.exists(file_path):
             logger.warning(f"ASR 本地文件不存在: {file_path}")
             return None
         try:
             upload_model = model or self.local_model or self.model
-            oss_url = OssUtils.upload(
+            oss_url = self._sdk_call(
+                OssUtils.upload,
                 model=upload_model,
                 file_path=file_path,
                 api_key=self.api_key,
@@ -559,7 +569,7 @@ class ASRService:
         return await asyncio.to_thread(self._transcribe_local_file_sync, file_path, title)
 
     def _transcribe_local_file_sync(self, file_path: str, title: Optional[str] = None) -> Optional[str]:
-        self._configure()
+        self._require_api_key()
         if not os.path.exists(file_path):
             logger.warning(f"ASR 本地文件不存在: {file_path}")
             return None

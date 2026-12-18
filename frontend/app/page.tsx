@@ -9,6 +9,7 @@ import LoginModal from "@/components/LoginModal";
 import ProcessingStatusPanel from "@/components/ProcessingStatusPanel";
 import XiaoyuzhouKnowledgePanel from "@/components/XiaoyuzhouKnowledgePanel";
 import YoutubeKnowledgePanel from "@/components/YoutubeKnowledgePanel";
+import WorkspaceSettingsPanel from "@/components/WorkspaceSettingsPanel";
 import { authApi, type UserInfo } from "@/lib/api";
 
 const sources = [
@@ -47,7 +48,7 @@ export default function Home() {
   const [showLogin, setShowLogin] = useState(false);
   const [authError, setAuthError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
-  const [workspace, setWorkspace] = useState<"collection" | "pipeline">("collection");
+  const [workspace, setWorkspace] = useState<"collection" | "pipeline" | "settings">("collection");
   const [source, setSource] = useState<typeof sources[number]["id"]>("bilibili");
   const [visited, setVisited] = useState<Set<typeof source>>(new Set(["bilibili"]));
   const collectionSession = useSyncExternalStore(subscribeToSession, getCollectionSession, getServerSession) ?? "anon";
@@ -109,6 +110,7 @@ export default function Home() {
         <nav className="collection-nav" aria-label="工作区">
           <button type="button" aria-pressed={workspace === "collection"} onClick={() => setWorkspace("collection")}>收藏收录</button>
           <button type="button" aria-pressed={workspace === "pipeline"} onClick={() => setWorkspace("pipeline")}>知识流水线</button>
+          <button type="button" aria-pressed={workspace === "settings"} onClick={() => setWorkspace("settings")}>设置</button>
         </nav>
         {authError && <p className="pipeline-error" role="alert">{authError}</p>}
 
@@ -122,6 +124,11 @@ export default function Home() {
               <button type="button" key={id} aria-pressed={source === id} onClick={() => chooseSource(id)}>{label}</button>
             ))}
           </nav>
+          {source !== "instapaper" && source !== "status" && (
+            <p className="collection-settings-note">
+              此来源使用统一转写配置。 <button type="button" className="btn btn-outline" onClick={() => setWorkspace("settings")}>打开转写设置</button>
+            </p>
+          )}
           <div className="collection-surface">
             <div hidden={source !== "bilibili"}>
               {session ? <ExportPanel sessionId={session} /> : (
@@ -132,14 +139,15 @@ export default function Home() {
                 </div>
               )}
             </div>
-            {visited.has("douyin") && <div hidden={source !== "douyin"}><DouyinExportPanel sessionId={collectionSession} /></div>}
-            {visited.has("instapaper") && <div hidden={source !== "instapaper"}><InstapaperExportPanel /></div>}
-            {visited.has("youtube") && <div hidden={source !== "youtube"}><YoutubeKnowledgePanel sessionId={collectionSession} /></div>}
+            {visited.has("douyin") && <div hidden={source !== "douyin"}><DouyinExportPanel sessionId={collectionSession} active={workspace === "collection" && source === "douyin"} /></div>}
+            {visited.has("instapaper") && <div hidden={source !== "instapaper"}><InstapaperExportPanel active={workspace === "collection" && source === "instapaper"} /></div>}
+            {visited.has("youtube") && <div hidden={source !== "youtube"}><YoutubeKnowledgePanel sessionId={collectionSession} active={workspace === "collection" && source === "youtube"} /></div>}
             {visited.has("xiaoyuzhou") && <div hidden={source !== "xiaoyuzhou"}><XiaoyuzhouKnowledgePanel sessionId={collectionSession} /></div>}
-            {visited.has("status") && <div hidden={source !== "status"}><ProcessingStatusPanel /></div>}
+            {visited.has("status") && <div hidden={source !== "status"}><ProcessingStatusPanel biliSession={session} collectionSession={collectionSession} /></div>}
           </div>
         </section>
         {workspace === "pipeline" && <KnowledgePipelinePanel />}
+        {workspace === "settings" && <WorkspaceSettingsPanel key={collectionSession} sessionId={collectionSession} biliLoggedIn={!!session} />}
       </main>
       <LoginModal isOpen={showLogin} onClose={() => setShowLogin(false)} onSuccess={onLogin} />
     </div>

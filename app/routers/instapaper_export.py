@@ -19,16 +19,18 @@ import zipfile
 from datetime import datetime
 from typing import List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
+from app.services.collection_jobs import SelectedCollectionItems, item_state, record_collection_result, run_collection_export, select_items
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.database import get_db
 from app.models import InstapaperSession
+from app.routers.knowledge_pipeline import require_local_workspace
 from app.services.content_storage import ContentStorageManager
 
 router = APIRouter(prefix="/instapaper-export", tags=["Instapaper导出"])
@@ -45,7 +47,7 @@ BUILTIN_FOLDERS = [
 
 # ==================== 请求 / 响应模型 ====================
 
-class InstapaperExportRequest(BaseModel):
+class InstapaperExportRequest(SelectedCollectionItems):
     consumer_key: str = Field(..., description="Instapaper API Consumer Key")
     consumer_secret: str = Field(..., description="Instapaper API Consumer Secret")
     email: str = Field(..., description="Instapaper 登录邮箱")
@@ -157,6 +159,7 @@ async def _run_instapaper_export(job_id: str, req: InstapaperExportRequest):
 
     svc = InstapaperService(req.consumer_key, req.consumer_secret)
     storage_manager = ContentStorageManager()
+    task["inbox_root"] = str(storage_manager.get_inbox_dir())
     fetcher = ArticleFetcher(storage_manager=storage_manager)
 
     def _log(msg: str) -> None:
@@ -191,7 +194,7 @@ async def _run_instapaper_export(job_id: str, req: InstapaperExportRequest):
         for folder_id in req.folders:
             try:
                 bookmarks = await svc.get_all_bookmarks(folder_id)
-                if req.limit > 0:
+                if req.item_ids is None and req.limit > 0:
                     bookmarks = bookmarks[:req.limit]
                 folder_title = folder_title_map.get(folder_id, folder_id)
                 for bm in bookmarks:
@@ -203,6 +206,7 @@ async def _run_instapaper_export(job_id: str, req: InstapaperExportRequest):
             except Exception as e:
                 logger.warning(f"[InstapaperExport] 获取文件夹 {folder_id} 失败: {e}")
 
+        all_bookmarks = select_items(all_bookmarks, req.item_ids, lambda item: str(item[0].get("bookmark_id") or ""))
         total = len(all_bookmarks)
         task["total_articles"] = total
         task["message"] = f"共 {total} 篇文章，开始提取正文..."
@@ -234,10 +238,13 @@ async def _run_instapaper_export(job_id: str, req: InstapaperExportRequest):
                 file_count += 1
                 task["output_files"].append(str(md_path))
                 task["file_count"] = file_count
+                item_state(task, bm_id, "completed")
+                await record_collection_result(task, "instapaper", bm_id, title, md_path=str(md_path.resolve()))
                 _log(f"[{idx+1}/{total}] ⏭ 已存在，跳过：{title[:40]}")
                 continue
 
             _log(f"[{idx+1}/{total}] 🌐 抓取正文：{title[:50]}")
+            item_state(task, bm_id, "running")
             task["message"] = f"[{idx+1}/{total}] 抓取: {title[:30]}..."
 
             try:
@@ -248,12 +255,16 @@ async def _run_instapaper_export(job_id: str, req: InstapaperExportRequest):
                     f.write(md_text)
                 file_count += 1
                 task["output_files"].append(str(md_path))
+                item_state(task, bm_id, "completed")
+                await record_collection_result(task, "instapaper", bm_id, title, md_path=str(md_path.resolve()))
                 _log(f"[{idx+1}/{total}] ✅ 完成（{source_label}）：{title[:40]}")
                 logger.info(
                     f"[InstapaperExport] [{idx+1}/{total}] ✅ "
                     f"{title[:40]} ({content['source']})"
                 )
             except Exception as e:
+                item_state(task, bm_id, "failed")
+                await record_collection_result(task, "instapaper", bm_id, title)
                 _log(f"[{idx+1}/{total}] ❌ 失败：{title[:40]} — {str(e)[:80]}")
                 logger.error(f"[InstapaperExport] [{idx+1}/{total}] ❌ {bm_id}: {e}")
 
@@ -290,12 +301,16 @@ async def _run_instapaper_export(job_id: str, req: InstapaperExportRequest):
 async def start_instapaper_export(
     req: InstapaperExportRequest,
     background_tasks: BackgroundTasks,
+    request: Request,
 ):
     """
     启动 Instapaper 导出任务。
 
     验证凭据后立即返回 job_id，任务在后台异步执行。
     """
+    uses_workspace_credentials = not any((req.consumer_key, req.consumer_secret, req.email, req.password))
+    creds = resolve_workspace_credentials(request, req.consumer_key, req.consumer_secret, req.email, req.password)
+    req = req.model_copy(update=creds.model_dump())
     if not req.consumer_key or not req.consumer_secret:
         raise HTTPException(status_code=400, detail="请提供 Instapaper API Consumer Key/Secret")
     if not req.email or not req.password:
@@ -325,11 +340,13 @@ async def start_instapaper_export(
         "file_count": 0,
         "output_files": [],
         "logs": [],
+        "item_states": dict.fromkeys(req.item_ids or [], "pending"),
+        "retry_scope": {"folders": req.folders, "use_saved_session": not uses_workspace_credentials},
         "created_at": datetime.now().isoformat(),
         "completed_at": None,
     }
 
-    background_tasks.add_task(_run_instapaper_export, job_id, req)
+    background_tasks.add_task(run_collection_export, instapaper_export_tasks[job_id], "instapaper", _run_instapaper_export, job_id, req)
     logger.info(
         f"[InstapaperExport] 任务已创建: job_id={job_id}, "
         f"folders={req.folders}, limit={req.limit}"
@@ -359,7 +376,7 @@ async def download_instapaper_export(job_id: str):
 
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        inbox_root = str(storage_manager.get_inbox_dir())
+        inbox_root = task["inbox_root"]
         for abs_path in output_files:
             zf.write(abs_path, os.path.relpath(abs_path, inbox_root))
     zip_buffer.seek(0)
@@ -370,6 +387,25 @@ async def download_instapaper_export(job_id: str):
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="instapaper_export_{ts}.zip"'},
     )
+
+
+def resolve_workspace_credentials(request: Request, consumer_key: str, consumer_secret: str, email: str, password: str):
+    if not all((consumer_key, consumer_secret, email, password)):
+        require_local_workspace(request)
+    return InstapaperCredentials(
+        consumer_key=consumer_key or settings.instapaper_consumer_key,
+        consumer_secret=consumer_secret or settings.instapaper_consumer_secret,
+        email=email or settings.instapaper_email,
+        password=password or settings.instapaper_password,
+    )
+
+
+@router.post("/folders")
+async def get_workspace_folders(creds: InstapaperCredentials, request: Request):
+    resolved = resolve_workspace_credentials(request, creds.consumer_key, creds.consumer_secret, creds.email, creds.password)
+    if not all(resolved.model_dump().values()):
+        raise HTTPException(400, "请提供完整的 Instapaper 凭据")
+    return await get_instapaper_folders(**resolved.model_dump())
 
 
 @router.get("/folders")

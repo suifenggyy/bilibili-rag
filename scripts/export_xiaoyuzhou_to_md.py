@@ -56,13 +56,12 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
 from dotenv import load_dotenv
-load_dotenv(ROOT_DIR / ".env")
 
 from loguru import logger
 from app.services.content_storage import ContentStorageManager
@@ -274,6 +273,8 @@ async def export_episodes(
     episodes: list,  # list of (episode_dict, podcast_title)
     output_dir: Path,
     concurrency: int = 2,
+    *,
+    report: Callable[[str, str, str], None] | None = None,
 ) -> tuple[int, int]:
     """批量并发导出单集到 Markdown 文件"""
     from app.services.processing_status import ProcessingStatusService
@@ -307,6 +308,8 @@ async def export_episodes(
             proc_rec = None
 
         if already_exported:
+            if report:
+                report(episode_id, "completed", f"已收录，跳过：{full_title}")
             print(f"  [{i:3d}/{total}] ⏭️  已导出，跳过：{full_title[:50]}")
             async with counter_lock:
                 success_count += 1
@@ -320,12 +323,16 @@ async def export_episodes(
             print(f"  [{i:3d}/{total}] 🔊 处理中：{full_title[:50]}", flush=True)
 
         try:
+            if report:
+                report(episode_id, "running", f"正在转写：{full_title}")
             async with sem:
                 ec = await fetcher.fetch_content(ep, podcast_title=podcast_title)
 
             md_content = _build_markdown(ec, ec.content_source)
             md_path.parent.mkdir(parents=True, exist_ok=True)
             md_path.write_text(md_content, encoding="utf-8")
+            if report:
+                report(episode_id, "completed", f"已写入 Inbox：{full_title}")
             abs_md_path = str(md_path.resolve())
 
             status = "ASR ✅" if ec.content_source == "asr" else "仅基本信息 ⚠️"
@@ -350,6 +357,8 @@ async def export_episodes(
                 success_count += 1
 
         except Exception as e:
+            if report:
+                report(episode_id, "failed", f"收录失败：{full_title}")
             logger.error(f"处理单集失败 [{episode_id}]: {e}")
             print(f"       ❌ 失败: {e}")
             try:
@@ -367,6 +376,7 @@ async def export_episodes(
 
 
 async def main():
+    load_dotenv(ROOT_DIR / ".env")
     parser = argparse.ArgumentParser(
         description="小宇宙播客 ASR 转写 → Markdown 导出工具",
         formatter_class=argparse.RawDescriptionHelpFormatter,
